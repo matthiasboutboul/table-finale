@@ -342,7 +342,7 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 .scr-view { display: block; width: 100%; height: auto; border-radius: 8px; background: #000; touch-action: none; cursor: crosshair; }
 .scr-msg { margin: 8px 0; max-width: none; }
 .scr-teach { display: flex; gap: 12px; align-items: center; padding: 10px; margin-bottom: 10px; background: var(--panel-2); border: 1px solid var(--vermilion); border-radius: 10px; }
-.scr-teach img { width: 48px; height: 64px; object-fit: contain; border-radius: 4px; background: #000; flex: none; }
+.scr-teach img { width: 72px; height: 100px; object-fit: contain; border-radius: 4px; background: #000; flex: none; }
 .live .lbl { display: block; margin-bottom: 6px; }
 .live-slots { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
 .live-slot { padding: 0; border: 0; background: none; border-radius: 6px; }
@@ -2358,7 +2358,7 @@ function mountScreenReader(host, api) {
     teach = u;
     teachBox.dataset.kind = u.kind; teachBox.dataset.at = u.i;
     if (u.kind === 'card') {
-      teachBox.innerHTML = '<img alt="Carte à identifier" src="' + crop(u.smp.r, 72, 96) + '"><div><b>Quelle est cette carte ?</b><br><span class="small muted">Touche-la dans la grille plus bas. Elle sera reconnue toute seule ensuite.</span><br><button class="btn ghost sm" data-s="none" style="margin-top:8px">Ce n\'est pas une carte</button></div>';
+      teachBox.innerHTML = '<img alt="Carte à identifier" src="' + crop(u.smp.r, 72, 100) + '"><div><b>Quelle est cette carte ?</b> <span class="small muted">(' + (u.i < 2 ? 'ta ' + (u.i + 1) + (u.i ? 'e' : 're') + ' carte' : 'carte ' + (u.i - 1) + ' du tableau') + ', entourée en rouge sur l\'aperçu)</span><br><span class="small muted">Touche-la dans la grille plus bas. Elle sera reconnue toute seule ensuite.</span><br><button class="btn ghost sm" data-s="none" style="margin-top:8px">Ce n\'est pas une carte</button></div>';
     } else {
       teachBox.innerHTML = '<img alt="Siège à identifier" src="' + crop(u.smp.r, 72, 96) + '"><div><b>Siège ' + (u.i + 1) + ' : ce joueur a-t-il des cartes devant lui ?</b>' +
         '<div class="row" style="margin-top:8px"><button class="btn sm" data-s="seatin">Oui, il a des cartes</button><button class="btn ghost sm" data-s="seatout">Non</button></div></div>';
@@ -2405,7 +2405,7 @@ function mountScreenReader(host, api) {
     if (calib) return;
     tick++;
     if (detecting) return;
-    if (preset() && (!layout || tick % 8 === 1)) {
+    if (preset() && (!layout || tick % 4 === 1)) {
       const L = applyPreset();
       if (!L) { if (layout !== false) { layout = false; info(); } return; }
       const first = !layout; layout = L; if (first) info();
@@ -2420,6 +2420,12 @@ function mountScreenReader(host, api) {
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) seen.btnAt = findButton();
     seen.cards = r.cards; seen.seats = r.seats;
     if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
+    if (teach && teach.kind === 'card' && p.cards[teach.i]) {
+      const smp = sampleColor(p.cards[teach.i]), img = $('img', teachBox);
+      teach.smp = smp;
+      if (img) img.src = crop(smp.r, 72, 100);
+      if (!teach.manual && r.cards[teach.i] !== '?') endTeach();
+    }
     if (!teach && r.unk) askTeach(r.unk);
     const pm = preset() && preset().kind === 'pm';
     const posInfo = pm ? { pos: presetPos(seen.btnAt) } : positionOf(seen.btnAt);
@@ -2551,8 +2557,13 @@ function mountScreenReader(host, api) {
     teaching: () => !!(teach && teach.kind === 'card'),
     site: () => mem.cur,
     setClock,
-    learn(c) { if (!teach || teach.kind !== 'card') return; learnCard(c, teach.smp); skip.delete('c' + teach.i); endTeach(); lastSig = ''; info(); },
-    reteach(i) { if (!stream || P().cards.length < 7) return; askTeach({ kind: 'card', i, smp: sampleColor(P().cards[i]) }); }
+    learn(c) {
+      if (!teach || teach.kind !== 'card') return;
+      const z = P().cards[teach.i];
+      learnCard(c, z ? sampleColor(z) : teach.smp);
+      skip.delete('c' + teach.i); endTeach(); lastSig = ''; info();
+    },
+    reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleColor(z) }); }
   };
 }
 
