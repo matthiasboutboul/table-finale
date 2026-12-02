@@ -1750,6 +1750,27 @@ const SCR_W = 12, SCR_H = 16;
 
 function scrBlank() { return { cards: [], amt: {}, seats: [], btn: null, tpl: [], seatIn: [], seatOut: {} }; }
 
+// Profils prêts à l'emploi : zones mesurées sur une capture de la table (en pixels, tapis de H pixels de haut),
+// placées par rapport au centre et au haut du tapis vert, détecté à chaque lecture : ça suit la taille de la fenêtre.
+const SCR_PRESETS = {
+  'poker-master': {
+    label: 'Poker Master', H: 784,
+    cards: [[-156, 598, 86, 124], [-53, 598, 86, 124]].concat([0, 1, 2, 3, 4].map(i => [-252 + 105 * i, 308, 86, 124])),
+    amt: { pot: [-150, 440, 300, 45], call: [-140, 848, 280, 57], stack: [60, 608, 118, 40] },
+    head: [-87, 58], band: [20, 250], pitch: 333, heroY: 560,
+    btn: { box: [349, 30, 36, 36], tw: 14, th: 14, t: [-74,-62,-42,-19,-4,5,8,8,6,-1,-15,-36,-57,-72,-63,-39,-9,14,26,30,31,31,30,27,18,-2,-31,-58,-44,-10,18,27,25,21,19,23,28,31,31,22,-2,-37,-22,13,29,25,7,-9,-18,-13,2,18,30,30,17,-16,-6,26,32,20,-8,-30,-38,-32,-21,-2,21,31,27,-3,1,30,32,17,-17,-37,-38,-34,-34,-20,11,30,31,4,4,31,32,17,-15,-25,-14,-11,-26,-25,3,28,31,7,4,31,32,17,-16,-29,-21,-18,-29,-24,6,29,31,7,1,30,32,18,-13,-33,-36,-31,-28,-12,16,31,30,3,-7,25,32,23,0,-18,-27,-23,-11,7,26,32,27,-4,-22,12,30,28,17,6,0,5,15,25,32,31,16,-18,-44,-11,18,29,31,29,28,30,31,33,31,22,-3,-37,-62,-39,-9,12,24,30,32,32,30,26,16,-3,-31,-57,-72,-61,-43,-23,-10,-2,1,1,-2,-7,-19,-37,-56,-70] }
+  }
+};
+function posFromOffset(k, n) {
+  if (n === 2) return k === 0 ? 'SB' : 'BB';
+  return effPos(k >= 3 ? n - 1 - k + 3 : 2 - k);
+}
+// « MAIN 2 | BLINDES 10 / 20 | JOUEURS 4 / 4 » -> { bb: 20, n: 4 }
+function parseHead(t) {
+  const bm = /BLIND\w*\W*([\d][\d .,]*?)\s*\/\s*(\d[\d .,]*)/i.exec(t), jm = /JOUEUR\w*\W*(\d+)/i.exec(t);
+  return { bb: bm ? parseAmount(bm[2].trim()) : null, n: jm ? +jm[1] : null };
+}
+
 // lecture des montants : Tesseract.js, chargé à la demande depuis le CDN
 const OCR_BASE = 'https://cdn.jsdelivr.net/npm/';
 let _ocr = null, _ocrFail = 0;
@@ -1783,6 +1804,9 @@ function scrLoad() {
     m = { cur: 'HOP Poker', profiles: { 'HOP Poker': p } };
   }
   Object.keys(m.profiles).forEach(k => { m.profiles[k] = Object.assign(scrBlank(), m.profiles[k]); });
+  const hop = m.profiles['HOP Poker'];
+  if (!hop) m.profiles['HOP Poker'] = Object.assign(scrBlank(), { preset: 'poker-master' });
+  else if (!hop.preset && !hop.noPreset && hop.cards.length < 7) hop.preset = 'poker-master';
   if (!m.profiles[m.cur]) m.cur = Object.keys(m.profiles)[0];
   return m;
 }
@@ -1827,10 +1851,12 @@ function mountScreenReader(host, api) {
   const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   const tiny = mk(SCR_W, SCR_H), tctx = tiny.getContext('2d', { willReadFrequently: true });
   const bcan = mk(8, 8), bctx = bcan.getContext('2d', { willReadFrequently: true });
+  const fcan = mk(8, 8), fctx = fcan.getContext('2d', { willReadFrequently: true });
   const big = mk(8, 8);
   let stream = null, clockWin = window, loop = null, calib = null, drag = null, teach = null;
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
-  let dealt = new Set(), handKey = '', btnOwner = null;
+  let dealt = new Set(), handKey = '', btnOwner = null, layout = null;
+  const preset = () => SCR_PRESETS[P().preset] || null;
   const skip = new Set();
 
   function paintProfiles() {
@@ -1840,6 +1866,7 @@ function mountScreenReader(host, api) {
     const p = P(), on = k => (calib && calib.kind === k ? ' on' : '');
     const ok = b => (b ? ' ✓' : '');
     zonesBox.innerHTML =
+      '<button class="chip' + (p.preset ? ' on' : '') + '" data-z="auto">Zones auto (Poker Master)' + ok(p.preset) + '</button>' +
       '<button class="chip' + on('cards') + '" data-z="cards">Cartes' + ok(p.cards.length === 7) + '</button>' +
       AMT_KEYS.map(k => '<button class="chip' + (calib && calib.kind === 'amt' && calib.key === k ? ' on' : '') + '" data-z="amt" data-k="' + k + '">' + AMT_FR[k] + ok(p.amt[k]) + '</button>').join('') +
       '<button class="chip' + on('seat') + '" data-z="seat">Sièges adverses' + (p.seats.length ? ' (' + p.seats.length + ')' : '') + '</button>' +
@@ -1853,18 +1880,76 @@ function mountScreenReader(host, api) {
       else if (calib.kind === 'amt') msg.innerHTML = '<b>' + AMT_FR[calib.key] + ' :</b> trace un rectangle autour du montant, sur une seule ligne' + (calib.key === 'call' ? ' (souvent le bouton « Suivre », le texte autour est ignoré)' : calib.key === 'bb' ? ' (dans l\'affichage des blindes, garde seulement la grosse blinde)' : '') + '. Il est lu automatiquement, sans apprentissage.';
       else if (calib.kind === 'seat') msg.innerHTML = '<b>Siège ' + (p.seats.length + 1) + ' :</b> trace un rectangle là où apparaissent les cartes retournées de cet adversaire. Fais tous les sièges, puis clique sur « Terminé ».';
       else msg.innerHTML = '<b>Bouton du donneur :</b> trace un rectangle serré autour du jeton « D » tel qu\'il est affiché maintenant.';
-    } else if (p.cards.length < 7) msg.textContent = 'Commence par « Cartes » pour indiquer où sont les cartes.';
+    } else if (preset() && layout === false) msg.textContent = 'Je ne trouve pas la table verte. Partage la fenêtre ou l\'onglet où la table ' + preset().label + ' est affichée en entier.';
+    else if (preset() && !layout) msg.textContent = 'Recherche de la table…';
+    else if (p.cards.length < 7) msg.textContent = 'Commence par « Cartes » pour indiquer où sont les cartes.';
     else {
       const nc = new Set(p.tpl.filter(t => t.c >= 0).map(t => t.c)).size;
       const extra = [];
-      if (!p.seats.length) extra.push('place les sièges pour compter les adversaires');
-      if (!p.btn) extra.push('montre le bouton du donneur pour connaître ta position');
+      if (!preset() && !p.seats.length) extra.push('place les sièges pour compter les adversaires');
+      if (!preset() && !p.btn) extra.push('montre le bouton du donneur pour connaître ta position');
       if (ocrState === 'off') extra.unshift('la lecture des montants a besoin d\'Internet (moteur Tesseract), réessai dans 30 s');
-      msg.textContent = 'Lecture en cours. ' + nc + ' cartes apprises sur 52.' + (extra.length ? ' Astuce : ' + extra.join(', ') + '.' : '') + ' Touche une carte mal lue dans « Ta main » ou « Tableau » pour la corriger.';
+      msg.textContent = (preset() ? 'Table ' + preset().label + ' trouvée : zones placées automatiquement. ' : 'Lecture en cours. ') + nc + ' cartes apprises sur 52.' + (extra.length ? ' Astuce : ' + extra.join(', ') + '.' : '') + ' Touche une carte mal lue dans « Ta main » ou « Tableau » pour la corriger.';
     }
     zoneChips();
   }
-  const px = z => { const vw = video.videoWidth, vh = video.videoHeight; return { sx: z[0] * vw, sy: z[1] * vh, sw: Math.max(2, z[2] * vw), sh: Math.max(2, z[3] * vh) }; };
+  const px = z => { const vw = video.videoWidth, vh = video.videoHeight, x0 = Math.max(0, z[0]), y0 = Math.max(0, z[1]); return { sx: x0 * vw, sy: y0 * vh, sw: Math.max(2, Math.min(1 - x0, z[2] - (x0 - z[0])) * vw), sh: Math.max(2, Math.min(1 - y0, z[3] - (y0 - z[1])) * vh) }; };
+  // tapis vert : plus grande zone verte, repérée sur une image réduite
+  function findFelt() {
+    const vw = video.videoWidth, vh = video.videoHeight, FW = 640, FH = Math.max(1, Math.round(vh * FW / vw));
+    fcan.width = FW; fcan.height = FH; fctx.drawImage(video, 0, 0, FW, FH);
+    const d = fctx.getImageData(0, 0, FW, FH).data, rows = new Array(FH).fill(0), cols = new Array(FW).fill(0);
+    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const i = (y * FW + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2]; if (g > 50 && g > r + 20 && g > b + 10) { rows[y]++; cols[x]++; } }
+    let mr = 0, mc = 0; rows.forEach(v => { mr = Math.max(mr, v); }); cols.forEach(v => { mc = Math.max(mc, v); });
+    if (mr < FW * 0.15 || mc < FH * 0.15) return null;
+    const y0 = rows.findIndex(v => v >= mr * 0.6), y1 = FH - 1 - rows.slice().reverse().findIndex(v => v >= mr * 0.6);
+    const x0 = cols.findIndex(v => v >= mc * 0.6), x1 = FW - 1 - cols.slice().reverse().findIndex(v => v >= mc * 0.6);
+    if (y1 - y0 < FH * 0.15 || x1 - x0 < FW * 0.15) return null;
+    const sx = vw / FW, sy = vh / FH;
+    return { left: x0 * sx, right: (x1 + 1) * sx, top: y0 * sy, bottom: (y1 + 1) * sy };
+  }
+  function applyPreset() {
+    const pr = preset(); if (!pr || !video.videoWidth) return null;
+    const f = findFelt(); if (!f) return null;
+    const vw = video.videoWidth, vh = video.videoHeight, k = (f.bottom - f.top) / pr.H, cx = (f.left + f.right) / 2;
+    const R = b => [(cx + b[0] * k) / vw, (f.top + b[1] * k) / vh, b[2] * k / vw, b[3] * k / vh];
+    const p = P();
+    p.cards = pr.cards.map(R);
+    p.amt = {}; Object.keys(pr.amt).forEach(key => { p.amt[key] = R(pr.amt[key]); });
+    const hx0 = f.left - 10 * k, hx1 = Math.min(f.left + 720 * k, cx + 30 * k);
+    p.amt.head = [hx0 / vw, (f.top + pr.head[0] * k) / vh, (hx1 - hx0) / vw, pr.head[1] * k / vh];
+    p.btn = { r: R(pr.btn.box), tw: pr.btn.tw, th: pr.btn.th, t: pr.btn.t, area: [f.left / vw, f.top / vh, (f.right - f.left) / vw, (f.bottom - f.top) / vh] };
+    p.seats = [];
+    return { k, cx, top: f.top, left: f.left, right: f.right, bottom: f.bottom };
+  }
+  // adversaires encore en jeu : groupes de dos de cartes rouges dans la rangée des sièges
+  function countBacks(L) {
+    const pr = preset();
+    const y0 = L.top + pr.band[0] * L.k, y1 = L.top + pr.band[1] * L.k, x0 = L.left, x1 = L.right;
+    const BW = 480, BH = Math.max(4, Math.round((y1 - y0) * BW / (x1 - x0)));
+    fcan.width = BW; fcan.height = BH; fctx.drawImage(video, x0, y0, x1 - x0, y1 - y0, 0, 0, BW, BH);
+    const d = fctx.getImageData(0, 0, BW, BH).data, col = new Array(BW).fill(0);
+    for (let y = 0; y < BH; y++) for (let x = 0; x < BW; x++) { const i = (y * BW + x) * 4; if (d[i] > 110 && d[i] > d[i + 1] * 1.8 && d[i] > d[i + 2] * 1.8) col[x]++; }
+    const per = BW / (x1 - x0), gap = pr.pitch * L.k * 0.2 * per, minW = pr.pitch * L.k * 0.08 * per;
+    let n = 0, start = -1, last = -1e9;
+    for (let x = 0; x < BW; x++) {
+      if (col[x] < 2) continue;
+      if (start < 0 || x - last > gap) { if (start >= 0 && last - start + 1 >= minW) n++; start = x; }
+      last = x;
+    }
+    if (start >= 0 && last - start + 1 >= minW) n++;
+    return n;
+  }
+  function presetPos(btnAt) {
+    const pr = preset(), L = layout, n = seen.players;
+    if (!pr || !L || !btnAt || !(n >= 2)) return null;
+    const bx = btnAt[0] * video.videoWidth, by = btnAt[1] * video.videoHeight;
+    if ((by - L.top) / L.k > pr.heroY) { btnOwner = 'h'; return posFromOffset(0, n); }
+    const m = n - 1, j = Math.round((bx - L.cx) / L.k / pr.pitch + (m - 1) / 2);
+    if (j < 0 || j > m - 1) return null;
+    btnOwner = j;
+    return posFromOffset(n - 1 - j, n);
+  }
   function sampleColor(z) {
     const r = px(z);
     tctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, SCR_W, SCR_H);
@@ -1917,14 +2002,21 @@ function mountScreenReader(host, api) {
     return { c, sig: W + ':' + sig, r };
   }
   async function ocrRound() {
-    const p = P(), keys = AMT_KEYS.filter(k => p.amt[k]);
+    const p = P(), keys = AMT_KEYS.filter(k => p.amt[k]).concat(p.amt.head ? ['head'] : []);
     if (!keys.length) return;
     const preps = {}; keys.forEach(k => { preps[k] = ocrPrep(p.amt[k]); });
     let w;
     try { w = await ocrWorker(); ocrState = 'ok'; } catch (e) { ocrState = 'off'; keys.forEach(k => { seen.amt[k] = '?'; }); return; }
     for (const k of keys) {
       const pr = preps[k];
-      if (pr.empty) { seen.amt[k] = null; ocrCache[k] = null; continue; }
+      if (pr.empty) { if (k !== 'head') seen.amt[k] = null; ocrCache[k] = null; continue; }
+      if (k === 'head') {
+        if (!ocrCache.head || ocrCache.head.sig !== pr.sig) ocrCache.head = { sig: pr.sig, v: parseHead(ocrText((await w.recognize(pr.c)).data.text)) };
+        const hv = ocrCache.head.v;
+        if (hv.bb != null) seen.amt.bb = hv.bb;
+        if (hv.n != null) seen.players = hv.n;
+        continue;
+      }
       if (ocrCache[k] && ocrCache[k].sig === pr.sig) { seen.amt[k] = ocrCache[k].v; continue; }
       const t = ocrText((await w.recognize(pr.c)).data.text);
       const v = parseAmount(t);
@@ -1934,11 +2026,12 @@ function mountScreenReader(host, api) {
     }
   }
   // recherche du bouton du donneur : corrélation normalisée sur une image réduite et légèrement floutée
-  function grayFrame(s) {
-    const vw = video.videoWidth, vh = video.videoHeight, FW = Math.round(vw * s), FH = Math.round(vh * s);
-    if (FW * FH > 400000 || FW < 4 || FH < 4) return null;
+  function grayFrame(s, area) {
+    const Z = area || [0, 0, 1, 1];
+    const vw = video.videoWidth, vh = video.videoHeight, FW = Math.round(Z[2] * vw * s), FH = Math.round(Z[3] * vh * s);
+    if (FW * FH > 700000 || FW < 4 || FH < 4) return null;
     bcan.width = FW; bcan.height = FH;
-    bctx.drawImage(video, 0, 0, FW, FH);
+    bctx.drawImage(video, Z[0] * vw, Z[1] * vh, Z[2] * vw, Z[3] * vh, 0, 0, FW, FH);
     const d = bctx.getImageData(0, 0, FW, FH).data, A = new Float32Array(FW * FH), B = new Float32Array(FW * FH);
     for (let i = 0; i < A.length; i++) A[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const o = y * FW; B[o + x] = (A[o + Math.max(0, x - 1)] + A[o + x] + A[o + Math.min(FW - 1, x + 1)]) / 3; }
@@ -1947,14 +2040,15 @@ function mountScreenReader(host, api) {
   }
   function findButton() {
     const p = P(), b = p.btn; if (!b) return null;
-    const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth)); if (!g) return null;
+    const A = b.area || [0, 0, 1, 1];
+    const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
     const { F, FW, FH } = g, T = b.t, tw = b.tw, th = b.th, n = tw * th;
     // les faces de cartes (blanches avec une lettre) ressemblent au bouton : on les exclut
     const no = p.cards.map(z => [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2]);
     let tn = 0; for (let i = 0; i < n; i++) tn += T[i] * T[i]; tn = Math.sqrt(tn) || 1;
     let best = -1, bx = 0, by = 0;
     for (let y = 0; y + th <= FH; y++) for (let x = 0; x + tw <= FW; x++) {
-      const cx = (x + tw / 2) / FW, cy = (y + th / 2) / FH;
+      const cx = A[0] + (x + tw / 2) / FW * A[2], cy = A[1] + (y + th / 2) / FH * A[3];
       if (no.some(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3])) continue;
       let sm = 0, sq = 0, dot = 0;
       for (let j = 0; j < th; j++) { const o = (y + j) * FW + x, to = j * tw; for (let i = 0; i < tw; i++) { const v = F[o + i]; sm += v; sq += v * v; dot += v * T[to + i]; } }
@@ -1962,7 +2056,7 @@ function mountScreenReader(host, api) {
       const c = dot / (tn * Math.sqrt(vr));
       if (c > best) { best = c; bx = x; by = y; }
     }
-    return best >= 0.75 ? [(bx + tw / 2) / FW, (by + th / 2) / FH] : null;
+    return best >= 0.75 ? [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] : null;
   }
   function captureButton(z) {
     const tw = 14, s = tw / Math.max(1, z[2] * video.videoWidth), th = Math.max(4, Math.round(z[3] * video.videoHeight * s));
@@ -2048,6 +2142,7 @@ function mountScreenReader(host, api) {
     const hl = (k, i) => (teach && teach.kind === k && (teach.i === i || teach.key === i)) || (calib && calib.kind === k && (calib.i === i || calib.key === i));
     z0.cards.forEach((z, i) => { if (!z) return; const r = seen.cards[i]; box2(z, (i + 1) + (typeof r === 'number' ? ' ' + cardLabel(r) : r === '?' ? ' ?' : ''), hl('cards', i) || hl('card', i) ? '#E5533B' : '#D4A24C'); });
     AMT_KEYS.forEach(k => { const z = (drag && calib && calib.kind === 'amt' && calib.key === k) ? drag : p.amt[k]; if (z) { const r = seen.amt[k]; box2(z, AMT_FR[k] + (r === '?' ? ' ?' : r != null ? ' ' + amtFmt(r) : ''), hl('amt', k) ? '#E5533B' : '#3DB489'); } });
+    if (p.amt.head) box2(p.amt.head, 'Blindes' + (typeof seen.amt.bb === 'number' ? ' ' + amtFmt(seen.amt.bb) : '') + (seen.players ? ' · ' + seen.players + ' joueurs' : ''), '#3DB489');
     z0.seats.forEach((z, i) => { const r = seen.seats[i]; box2(z, 'S' + (i + 1) + (r === 1 ? ' en jeu' : r === 0 ? ' couché' : r === '?' ? ' ?' : '') + (btnOwner === i ? ' · D' : ''), hl('seat', i) ? '#E5533B' : '#9AA8B6'); });
     const bz = (drag && calib && calib.kind === 'btn') ? drag : null;
     if (bz) box2(bz, 'D', '#E5533B');
@@ -2064,19 +2159,26 @@ function mountScreenReader(host, api) {
       drawOverlay(W, H);
     }
     const p = P();
-    if (calib || p.cards.length < 7 || ++tick % 2) return;
+    if (calib) return;
+    tick++;
+    if (preset() && (!layout || tick % 8 === 1)) {
+      const L = applyPreset();
+      if (!L) { if (layout !== false) { layout = false; info(); } return; }
+      const first = !layout; layout = L; if (first) info();
+    }
+    if (p.cards.length < 7 || tick % 2) return;
     const r = read();
     const heroKey = r.cards.slice(0, 2).join();
     if (heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
     r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) seen.btnAt = findButton();
     seen.cards = r.cards; seen.seats = r.seats;
-    if (!ocrBusy && AMT_KEYS.some(k => p.amt[k])) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
+    if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (!teach && r.unk) askTeach(r.unk);
-    const posInfo = positionOf(seen.btnAt);
+    const posInfo = preset() ? { pos: presetPos(seen.btnAt) } : positionOf(seen.btnAt);
     const out = {
       cards: r.cards.map(c => (typeof c === 'number' ? c : null)),
-      amt: {}, opp: p.seats.length && r.seats.indexOf('?') < 0 ? r.seats.filter(s => s === 1).length : null,
+      amt: {}, opp: preset() && layout ? countBacks(layout) : p.seats.length && r.seats.indexOf('?') < 0 ? r.seats.filter(s => s === 1).length : null,
       pos: posInfo ? posInfo.pos : null
     };
     AMT_KEYS.forEach(k => { if (typeof seen.amt[k] === 'number') out.amt[k] = seen.amt[k]; });
@@ -2091,7 +2193,7 @@ function mountScreenReader(host, api) {
   }
   function stop() {
     if (stream) stream.getTracks().forEach(t => t.stop());
-    stream = null; if (loop) clockWin.clearInterval(loop); loop = null; calib = null; drag = null;
+    stream = null; if (loop) clockWin.clearInterval(loop); loop = null; calib = null; drag = null; layout = null;
     box.hidden = true; startBtn.hidden = false; seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }; ocrCache = {};
     if (teach) endTeach();
     api.stopped && api.stopped();
@@ -2102,7 +2204,8 @@ function mountScreenReader(host, api) {
     video.srcObject = stream; await video.play();
     stream.getVideoTracks()[0].addEventListener('ended', stop);
     box.hidden = false; startBtn.hidden = true;
-    if (P().cards.length < 7) { calib = { kind: 'cards', i: 0 }; P().cards = []; }
+    layout = null;
+    if (!preset() && P().cards.length < 7) { calib = { kind: 'cards', i: 0 }; P().cards = []; }
     info();
     setClock(clockWin);
     api.refresh();
@@ -2127,7 +2230,7 @@ function mountScreenReader(host, api) {
     a.download = name; document.body.appendChild(a); a.click(); a.remove();
     later(() => URL.revokeObjectURL(a.href), 1000);
   }
-  function switchProfile(name) { mem.cur = name; save(); paintProfiles(); seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }; ocrCache = {}; lastSig = ''; skip.clear(); if (teach) endTeach(); if (stream) { calib = P().cards.length < 7 ? { kind: 'cards', i: 0 } : null; info(); } }
+  function switchProfile(name) { mem.cur = name; save(); paintProfiles(); seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }; ocrCache = {}; lastSig = ''; skip.clear(); if (teach) endTeach(); layout = null; if (stream) { calib = !preset() && P().cards.length < 7 ? { kind: 'cards', i: 0 } : null; info(); } }
   sel.addEventListener('change', () => switchProfile(sel.value));
   fileIn.addEventListener('change', () => {
     const f = fileIn.files[0]; if (!f) return;
@@ -2146,6 +2249,11 @@ function mountScreenReader(host, api) {
     if (zb) {
       const z = zb.dataset.z, p = P();
       if (teach) endTeach();
+      if (z === 'auto') {
+        if (p.preset) { p.preset = null; p.noPreset = true; } else { p.preset = 'poker-master'; p.noPreset = false; calib = null; }
+        layout = null; lastSig = ''; save(); info(); return;
+      }
+      if (z !== 'done' && p.preset) { p.preset = null; p.noPreset = true; layout = null; }
       if (z === 'done') finishCalib();
       else if (z === 'cards') { p.cards = []; calib = { kind: 'cards', i: 0 }; info(); }
       else if (z === 'amt') { calib = { kind: 'amt', key: zb.dataset.k }; info(); }
