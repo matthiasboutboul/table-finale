@@ -68,7 +68,7 @@ button, a, .cell { touch-action: manipulation; }
 .top small { color: var(--muted); font-size: 13px; }
 
 .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #0A1118ee; backdrop-filter: blur(8px); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
-.tabs-in { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
+.tabs-in { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); }
 .tab { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 2px 10px; color: var(--muted); text-decoration: none; font-size: 11px; font-weight: 600; letter-spacing: 0; }
 .tab i { font-style: normal; font-size: 20px; line-height: 1.1; }
 .tab.on { color: var(--brass); }
@@ -325,8 +325,7 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 #rv-out { margin-top: 16px; }
 
 /* ---- Note d'étude (Outils) ---- */
-.pk-on .top, .pk-on .install, .pk-on .tabs { display: none; }
-.pk-on .wrap { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.pk-on .top, .pk-on .install { display: none; }
 .pk { padding-top: calc(10px + env(safe-area-inset-top, 0px)); }
 .pk-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .pk-head b { font-family: var(--display); font-size: 18px; white-space: nowrap; }
@@ -424,6 +423,7 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
   <a class="tab" data-tab="entrainer" href="#entrainer"><i>♥&#xFE0E;</i>Entraîner</a>
   <a class="tab" data-tab="table" href="#table"><i>♦&#xFE0E;</i>Table</a>
   <a class="tab" data-tab="outils" href="#outils"><i>♣&#xFE0E;</i>Outils</a>
+  <a class="tab" data-tab="coach" href="#coach"><i>♚&#xFE0E;</i>Coach</a>
   <a class="tab" data-tab="stats" href="#stats"><i>▲&#xFE0E;</i>Stats</a>
 </div></nav>
 <script>
@@ -1204,7 +1204,7 @@ function route() {
   root.innerHTML = '';
   VIEWS[name](root, arg);
   document.body.classList.toggle('pk-on', name === 'coach');
-  const tab = name === 'cours' ? 'parcours' : name === 'coach' ? 'outils' : name;
+  const tab = name === 'cours' ? 'parcours' : name;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
   window.scrollTo(0, 0);
 }
@@ -4664,7 +4664,15 @@ window.addEventListener('hashchange', route);
 route();
 
 /* ---------- Application installable (téléphone et ordinateur) ---------- */
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  // mise à jour automatique : on vérifie au retour sur l'app, et on recharge quand une nouvelle version prend la main
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+}
 (function installUI() {
   const el = $('#install');
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
