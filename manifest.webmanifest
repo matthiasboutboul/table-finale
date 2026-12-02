@@ -1,0 +1,17 @@
+{
+  "name": "Table Finale",
+  "short_name": "Table Finale",
+  "description": "Apprendre le poker de tournoi : cours, entraînement, table contre des bots, outils et aide en direct.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0A1118",
+  "theme_color": "#0A1118",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

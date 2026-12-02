@@ -2,8 +2,17 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Table Finale</title>
+<meta name="description" content="Apprendre le poker de tournoi : cours, entraînement, table contre des bots, outils et aide en direct.">
+<meta name="theme-color" content="#0A1118">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Table Finale">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,500;6..96,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -48,13 +57,17 @@ button { cursor: pointer; }
 .brass { color: var(--brass); }
 .formula { font-family: var(--display); font-size: 22px; padding: 12px 16px; background: var(--panel-2); border-left: 3px solid var(--brass); border-radius: 4px; display: inline-block; }
 
-.wrap { max-width: 720px; margin: 0 auto; padding: 0 16px 104px; }
-.top { display: flex; align-items: baseline; justify-content: space-between; padding: 18px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 max(16px, env(safe-area-inset-right, 0px)) calc(104px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+button, a, .cell { touch-action: manipulation; }
+.install { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin: -8px 0 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
+.install p { margin: 0; flex: 1 1 200px; }
+.install .btn { padding: 8px 14px; min-height: 38px; font-size: 14px; }
+.top { display: flex; align-items: baseline; justify-content: space-between; padding: calc(18px + env(safe-area-inset-top, 0px)) 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }
 .brand { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: .02em; }
 .brand span { color: var(--brass); }
 .top small { color: var(--muted); font-size: 13px; }
 
-.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #0A1118ee; backdrop-filter: blur(8px); border-top: 1px solid var(--line); }
+.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #0A1118ee; backdrop-filter: blur(8px); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .tabs-in { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
 .tab { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 2px 10px; color: var(--muted); text-decoration: none; font-size: 11px; font-weight: 600; letter-spacing: 0; }
 .tab i { font-style: normal; font-size: 20px; line-height: 1.1; }
@@ -360,6 +373,7 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 <body>
 <div class="wrap">
   <header class="top"><div class="brand">Table <span>Finale</span></div><small>Poker de tournoi · niveau 1</small></header>
+  <div class="install" id="install" hidden></div>
   <main id="view"></main>
 </div>
 <nav class="tabs" aria-label="Navigation principale"><div class="tabs-in">
@@ -4452,6 +4466,31 @@ function wReview(host) {
 /* ============ DÉMARRAGE ============ */
 window.addEventListener('hashchange', route);
 route();
+
+/* ---------- Application installable (téléphone et ordinateur) ---------- */
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+(function installUI() {
+  const el = $('#install');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let no = false;
+  try { no = localStorage.getItem('table-finale-install') === 'non'; } catch (e) { /* ignoré */ }
+  if (!el || standalone || no) return;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred = null;
+  const close = '<button class="btn ghost" data-i="no">Plus tard</button>';
+  const show = html => { el.innerHTML = html; el.hidden = false; };
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); deferred = e;
+    show('<p><b>Installe Table Finale</b> : une icône sur ton écran d\'accueil, en plein écran, même sans connexion.</p><button class="btn" data-i="go">Installer</button>' + close);
+  });
+  window.addEventListener('appinstalled', () => { el.hidden = true; });
+  if (ios && matchMedia('(pointer: coarse)').matches) show('<p><b>Installe Table Finale sur ton iPhone</b> : touche le bouton Partager <span aria-hidden="true">⎙</span>, puis « Sur l\'écran d\'accueil ».</p>' + close);
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    if (b.dataset.i === 'go' && deferred) { deferred.prompt(); deferred.userChoice.finally(() => { deferred = null; el.hidden = true; }); }
+    if (b.dataset.i === 'no') { el.hidden = true; try { localStorage.setItem('table-finale-install', 'non'); } catch (e2) { /* ignoré */ } }
+  });
+})();
 
 </script>
 </body>
