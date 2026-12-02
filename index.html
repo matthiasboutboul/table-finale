@@ -72,6 +72,40 @@ button, a, .cell { touch-action: manipulation; }
 .tab { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 2px 10px; color: var(--muted); text-decoration: none; font-size: 11px; font-weight: 600; letter-spacing: 0; }
 .tab i { font-style: normal; font-size: 20px; line-height: 1.1; }
 .tab.on { color: var(--brass); }
+.nav-brand { display: none; }
+body:not(.v-parcours) .install { display: none !important; }
+.tools-h { margin-top: 2.2em; }
+.tool-h { margin: 1.6em 0 .6em; }
+.scr-mobile { margin: 0 0 14px; padding: 10px 12px; background: var(--panel-2); border-radius: 10px; font-size: 14px; max-width: none; }
+.scr-mobile a { color: var(--brass); font-weight: 600; }
+.scr-manage { position: relative; }
+.scr-manage summary { list-style: none; }
+.scr-manage summary::-webkit-details-marker { display: none; }
+.scr-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 28px #0008; min-width: 160px; }
+.kv .v .sg { font-family: var(--body); font-weight: 700; margin-right: 2px; }
+@media (min-width: 900px) {
+  html { scroll-padding-top: 84px; }
+  .tabs { top: 0; bottom: auto; border-top: 0; border-bottom: 1px solid var(--line); padding: 0; }
+  .tabs-in { max-width: 1120px; display: flex; align-items: center; gap: 2px; padding: 0 24px; }
+  .nav-brand { display: block; margin-right: auto; font-family: var(--display); font-weight: 700; font-size: 21px; color: var(--text); text-decoration: none; letter-spacing: .02em; }
+  .nav-brand span { color: var(--brass); }
+  .tab { flex-direction: row; gap: 8px; font-size: 14px; padding: 19px 13px 17px; border-bottom: 2px solid transparent; }
+  .tab i { font-size: 15px; }
+  .tab.on { border-bottom-color: var(--brass); }
+  .top { display: none; }
+  .wrap { padding-top: 96px; padding-bottom: 56px; }
+  .pk { padding-top: 0; }
+  .pk-res { top: 76px; }
+}
+@media (min-width: 1000px) {
+  .tl-wide { width: min(1120px, calc(100vw - 48px)); margin-left: calc((100% - min(1120px, calc(100vw - 48px))) / 2); }
+  .live { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 28px; align-items: start; }
+  .live-side { position: sticky; top: 84px; }
+  .live-side .live-act { margin-top: 0; }
+  .live-main .live-picker { max-width: 600px; }
+  .live-side .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-side:empty, .live-out:empty { display: none; }
+}
 .tab.on i { color: var(--brass); }
 
 /* ---- Accueil ---- */
@@ -430,6 +464,7 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
   <main id="view"></main>
 </div>
 <nav class="tabs" aria-label="Navigation principale"><div class="tabs-in">
+  <a class="nav-brand" href="#parcours">Table <span>Finale</span></a>
   <a class="tab" data-tab="parcours" href="#parcours"><i>♠&#xFE0E;</i>Parcours</a>
   <a class="tab" data-tab="entrainer" href="#entrainer"><i>♥&#xFE0E;</i>Entraîner</a>
   <a class="tab" data-tab="table" href="#table"><i>♦&#xFE0E;</i>Table</a>
@@ -1216,6 +1251,8 @@ function route() {
   root.innerHTML = '';
   VIEWS[name](root, arg);
   document.body.classList.toggle('pk-on', name === 'coach');
+  Array.from(document.body.classList).filter(c => c.indexOf('v-') === 0).forEach(c => document.body.classList.remove(c));
+  document.body.classList.add('v-' + name);
   const tab = name === 'cours' ? 'parcours' : name === 'bilan' ? 'stats' : name;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
   window.scrollTo(0, 0);
@@ -1930,12 +1967,17 @@ function mountScreenReader(host, api) {
   const P = () => mem.profiles[mem.cur];
   const save = () => { try { localStorage.setItem(SCR_KEY, JSON.stringify(mem)); } catch (e) { /* ignoré */ } };
   const canCapture = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia), sid = 'sp' + uid();
+  if (!canCapture) {
+    host.innerHTML = '<p class="scr-mobile">La lecture de l\'écran marche sur ordinateur. Sur téléphone, le <a href="#coach">Coach de poche</a> est plus rapide à remplir. Tu peux aussi saisir la main ci-dessous.</p>';
+    return { active: () => false, teaching: () => false, site: () => 'manuel', setClock() {}, learn() {}, reteach() {} };
+  }
   host.innerHTML =
     '<div class="scr-prof"><label class="lbl" for="' + sid + '">Site</label><select class="scr-sel" id="' + sid + '"></select>' +
-      '<button class="btn ghost sm" data-s="pnew">Nouveau</button><button class="btn ghost sm" data-s="pren">Renommer</button><button class="btn ghost sm" data-s="pdel">Supprimer</button>' +
-      '<button class="btn ghost sm" data-s="pexp">Exporter</button><button class="btn ghost sm" data-s="pimp">Importer</button><input type="file" accept=".json,application/json" hidden></div>' +
-    '<div class="scr-bar"><button class="btn sm" data-s="start"' + (canCapture ? '' : ' disabled') + '>Lire l\'écran du site</button>' +
-      '<span class="small muted">' + (canCapture ? 'Partage la fenêtre ou l\'onglet du site : cartes, montants, adversaires et position se remplissent tout seuls. Les montants sont lus par le moteur Tesseract (connexion Internet nécessaire).' : 'Disponible sur ordinateur uniquement (Chrome, Edge ou Firefox).') + '</span></div>' +
+      '<details class="scr-manage"><summary class="btn ghost sm">Gérer</summary><div class="scr-menu">' +
+      '<button class="btn ghost sm" data-s="pnew">Nouveau site</button><button class="btn ghost sm" data-s="pren">Renommer</button><button class="btn ghost sm" data-s="pdel">Supprimer</button>' +
+      '<button class="btn ghost sm" data-s="pexp">Exporter</button><button class="btn ghost sm" data-s="pimp">Importer</button></div></details><input type="file" accept=".json,application/json" hidden></div>' +
+    '<div class="scr-bar"><button class="btn sm" data-s="start">Lire l\'écran du site</button>' +
+      '<span class="small muted">Partage la fenêtre ou l\'onglet du jeu : cartes, montants, adversaires et position se remplissent tout seuls.</span></div>' +
     '<div class="scr" hidden>' +
       '<canvas class="scr-view" aria-label="Aperçu de la fenêtre partagée"></canvas>' +
       '<p class="scr-msg small" aria-live="polite"></p>' +
@@ -2595,6 +2637,7 @@ function mountScreenReader(host, api) {
     }
     const b = e.target.closest('[data-s]'); if (!b) return;
     const s = b.dataset.s, p = P();
+    const menu = b.closest('details'); if (menu) menu.open = false;
     if (s === 'start') start();
     else if (s === 'stop') stop();
     else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
@@ -2876,7 +2919,7 @@ function wLive(host) {
   const canPip = 'documentPictureInPicture' in window;
   const num = (f, label) => '<div class="field"><label for="l' + f + u + '">' + label + '</label><input id="l' + f + u + '" data-f="' + f + '" type="text" inputmode="decimal" autocomplete="off" value="' + esc(st[f]) + '"></div>';
   host.innerHTML =
-    '<div class="panel live">' +
+    '<div class="panel live"><div class="live-main">' +
     '<div class="scr-host"></div>' +
     '<div class="lbl">Ta main</div><div class="live-slots" data-z="hero"></div>' +
     '<div class="lbl">Tableau</div><div class="live-slots" data-z="board"></div>' +
@@ -2897,7 +2940,7 @@ function wLive(host) {
     '<div class="row"><button class="btn ghost sm" data-a="new" style="flex:1">Nouvelle main</button><button class="btn ghost sm" data-a="undo" style="flex:1">Annuler la dernière carte</button>' +
     '<button class="btn ghost sm" data-a="pip" style="flex:1"' + (canPip ? '' : ' disabled title="Chrome ou Edge sur ordinateur"') + '>Fenêtre flottante</button>' +
     '<a class="btn ghost sm" href="#bilan" style="flex:1">Bilan de session</a></div>' +
-    '<div class="live-out" aria-live="polite"></div></div>';
+    '</div><aside class="live-side"><div class="live-out" aria-live="polite"></div></aside></div>';
   const out = $('.live-out', host), picker = $('.live-picker', host);
   const reader = mountScreenReader($('.scr-host', host), {
     refresh: () => paint(),
@@ -2946,7 +2989,7 @@ function wLive(host) {
       const r = v.res, col = LIVE_COL[r.k] || 'var(--brass)';
       out.innerHTML =
         '<div class="live-act" style="border-color:' + col + '"><div class="small muted">Coach : ' + esc(COACH_LV[st.lvl].label) + '</div><div class="big" style="color:' + col + '">' + esc(r.label) + '</div><p class="small" style="margin:4px 0 0">' + esc(r.why) + '</p></div>' +
-        '<div class="kv">' + fact('Équité', fmt1(v.eq * 100) + ' %') + (v.call > 0 ? fact('Seuil pour payer', fmt1(v.need * 100) + ' %') + fact('Gain moyen du call', (v.evc >= 0 ? '+' : '') + amtFmt(Math.round(v.evc * 10) / 10)) : fact('Part équitable', fmt1(v.fair * 100) + ' %')) +
+        '<div class="kv">' + fact('Équité', fmt1(v.eq * 100) + ' %') + (v.call > 0 ? fact('Seuil pour payer', fmt1(v.need * 100) + ' %') + fact('Gain moyen du call', '<span class="sg">' + (v.evc >= 0 ? '+' : '−') + '</span>' + amtFmt(Math.abs(Math.round(v.evc * 10) / 10))) : fact('Part équitable', fmt1(v.fair * 100) + ' %')) +
         (v.pos ? fact('Position', RV_POS_FR[v.pos]) : '') + (v.stackBB != null ? fact('Tapis', nb(v.stackBB) + ' BB') : '') + '</div>' +
         (r.lines.length ? '<ul class="plain small live-lines">' + r.lines.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '') +
         '<p class="small muted" style="margin-top:10px">' + esc(v.note) + '</p>';
@@ -3266,15 +3309,16 @@ function liveStatsHTML() {
 const OUTILS_NOTE = '<p class="rule-note"><b>Étude uniquement.</b> Le simulateur d\'équité entre dans la catégorie des calculateurs d\'équité que les règles de Winamax listent parmi les logiciels interdits, sans préciser de limite horaire : ferme le logiciel Winamax avant de t\'en servir.</p>';
 
 VIEWS.outils = root => {
-  root.innerHTML = '<h1>Outils</h1><p class="muted">Une aide en direct pour les sites qui l\'autorisent, et des calculateurs pour étudier après tes sessions.</p>' + OUTILS_NOTE +
+  root.innerHTML = '<h1>Outils</h1><p class="muted">Une aide en direct pour les sites qui l\'autorisent, et des calculateurs pour étudier après tes sessions.</p>' +
     '<a class="pk-link" href="#coach"><b>Coach de poche</b><span>L\'aide en direct au téléphone : cartes en deux touches, conseil toujours visible.</span><i aria-hidden="true">→</i></a>' +
-    '<h2>Aide en direct</h2><p class="rule-note"><b>Pour les sites qui l\'autorisent</b>, comme HOP Poker (article 8.4 de son règlement). La lecture de l\'écran et la fenêtre flottante fonctionnent sur ordinateur. Chaque main lue est enregistrée dans l\'onglet Stats. Ne l\'utilise pas sur Winamax ou tout autre site qui interdit l\'assistance en jeu.</p><div id="tl"></div>' +
-    '<h2>Revue de main</h2><div id="t0"></div>' +
-    '<h2>Simulateur d\'équité</h2><div id="t1"></div>' +
-    '<h2>Ranges de départ</h2><div id="t2"></div>' +
-    '<h2>Cotes du pot</h2><div id="t3"></div>' +
-    '<h2>Payer un all-in</h2><div id="t4"></div>' +
-    '<h2>Stack en BB</h2><div id="t5"></div>';
+    '<div class="tl-wide"><h2>Aide en direct</h2><p class="rule-note"><b>Seulement sur les sites qui l\'autorisent</b>, comme HOP Poker (article 8.4 de son règlement) ou les parties contre l\'ordinateur. Jamais sur Winamax ni sur un site qui interdit l\'aide en jeu. Chaque main est enregistrée dans l\'onglet Stats.</p><div id="tl"></div></div>' +
+    '<h2 class="tools-h">Pour étudier après tes sessions</h2>' + OUTILS_NOTE +
+    '<h3 class="tool-h">Revue de main</h3><div id="t0"></div>' +
+    '<h3 class="tool-h">Simulateur d\'équité</h3><div id="t1"></div>' +
+    '<h3 class="tool-h">Ranges de départ</h3><div id="t2"></div>' +
+    '<h3 class="tool-h">Cotes du pot</h3><div id="t3"></div>' +
+    '<h3 class="tool-h">Payer un all-in</h3><div id="t4"></div>' +
+    '<h3 class="tool-h">Stack en BB</h3><div id="t5"></div>';
   wLive($('#tl', root));
   wReview($('#t0', root));
   wEquity($('#t1', root));
