@@ -325,6 +325,49 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 #rv-out { margin-top: 16px; }
 
 /* ---- Note d'étude (Outils) ---- */
+.pk-on .top, .pk-on .install, .pk-on .tabs { display: none; }
+.pk-on .wrap { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.pk { padding-top: calc(10px + env(safe-area-inset-top, 0px)); }
+.pk-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.pk-head b { font-family: var(--display); font-size: 18px; white-space: nowrap; }
+.pk-head .btn { margin-left: auto; white-space: nowrap; }
+.pk-back { color: var(--muted); text-decoration: none; font-size: 22px; padding: 4px 6px; min-width: 36px; }
+.pk-street { color: var(--brass); font-weight: 700; font-size: 14px; }
+.pk-res { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; margin-bottom: 10px; min-height: 88px; }
+.pk-act { font-family: var(--display); font-weight: 700; font-size: clamp(24px, 7vw, 32px); line-height: 1.1; border-left: 4px solid; padding-left: 10px; }
+.pk-nums { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: var(--muted); margin: 8px 0 4px; }
+.pk-nums b { color: var(--text); }
+.pk-why { font-size: 14px; margin: 0; }
+.pk-msg { margin: 0; color: var(--muted); }
+.pk-more { background: none; border: 0; color: var(--brass); font-weight: 600; font-size: 14px; padding: 8px 0 0; }
+.pk-lines { margin: 8px 0 0; }
+.pk-cards { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.pk-slots { display: flex; gap: 5px; }
+.pk-sep { width: 1px; align-self: stretch; background: var(--line); }
+.pk-slot { padding: 0; border: 0; background: none; border-radius: 6px; }
+.pk-slot.empty { width: 32px; height: 46px; border: 1px dashed var(--line); background: var(--panel-2); }
+.pk-ranks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 6px; }
+.pk-suits { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.pk-ranks button, .pk-suits button { min-height: 42px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--card-ink); font-weight: 700; font-size: 18px; }
+.pk-suits button { font-size: 24px; }
+.pk-suits button.red { color: #C8321E; }
+.pk-ranks button.on, .pk-suits button.on { outline: 3px solid var(--brass); outline-offset: 1px; }
+.pk-ranks button:disabled, .pk-suits button:disabled { opacity: .2; }
+.pk-amts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.pk-amts label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.pk-amts input { min-height: 44px; font-size: 16px; padding: 8px 10px; }
+.pk-row { display: grid; gap: 5px; margin-bottom: 8px; }
+.pk-lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
+.pk-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pk-chips button { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 4px 11px; min-height: 34px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.pk-chips button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.pk-set { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+.pk-set summary { cursor: pointer; font-weight: 600; color: var(--muted); padding: 6px 0 10px; }
+.pk-check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.pk-link { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 14px 16px; margin: 4px 0 6px; background: var(--panel); border: 1px solid var(--brass); border-radius: 14px; color: var(--text); text-decoration: none; }
+.pk-link b { font-family: var(--display); font-size: 20px; }
+.pk-link span { grid-column: 1; color: var(--muted); font-size: 14px; }
+.pk-link i { grid-column: 2; grid-row: 1 / span 2; font-style: normal; color: var(--brass); font-size: 22px; }
 .scr-prof { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .scr-prof .lbl { margin: 0 4px 0 0; }
 .scr-prof select { width: auto; flex: 1 1 140px; min-height: 38px; padding: 6px 10px; }
@@ -1160,7 +1203,8 @@ function route() {
   const root = $('#view');
   root.innerHTML = '';
   VIEWS[name](root, arg);
-  const tab = name === 'cours' ? 'parcours' : name;
+  document.body.classList.toggle('pk-on', name === 'coach');
+  const tab = name === 'cours' ? 'parcours' : name === 'coach' ? 'outils' : name;
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
   window.scrollTo(0, 0);
 }
@@ -2715,14 +2759,14 @@ function livePost(ctx, lv) {
   const allin = to => stack != null && to >= stack * 0.6;
   let k, label, why;
   if (call > 0) {
-    const implied = draw && street !== 'river' && spr != null && spr > 2 ? L.implied : 0;
+    const implied = draw && street !== 'river' && (spr == null || spr > 2) ? L.implied : 0;
     const raiseAt = lv === 'pro' ? Math.min(0.85, Math.max(need + 0.12, fair + 0.2)) : Math.min(0.85, Math.max(need + 0.15, fair + 0.25, L.raiseMin));
     const evCall = eq * (pot + call) - call;
     if (eq >= raiseAt) {
       k = 'raise'; const to = Math.round(call * 3 + pot * 0.3);
       label = allin(to) ? 'Tapis' : 'Relancer à environ ' + amtFmt(to);
       why = 'Tu dépasses largement le seuil de ' + fmt1(need * 100) + ' % : relance pour faire payer les mains plus faibles.';
-    } else if (L.semiRaise && outs >= L.semiRaise && nOpp === 1 && spr != null && spr > 2) {
+    } else if (L.semiRaise && outs >= L.semiRaise && nOpp === 1 && (spr == null || spr > 2)) {
       k = 'raise'; const to = Math.round(call * 3 + pot * 0.3);
       label = allin(to) ? 'Tapis (semi-bluff)' : 'Relancer à environ ' + amtFmt(to) + ' (semi-bluff)';
       why = 'Gros tirage (' + outs + ' outs) : relancer gagne souvent le pot tout de suite, et sinon tu as encore beaucoup d\'équité.';
@@ -2752,12 +2796,71 @@ function livePost(ctx, lv) {
   return { k, label, why, lines };
 }
 
+// calcul commun du conseil : aide en direct (ordinateur) et coach de poche (téléphone)
+function liveAdvise(o) {
+  const hero = o.hero, board = o.board;
+  if (hero.some(c => c === null || c === undefined)) return { msg: 'Touche tes deux cartes pour commencer.', noHand: true };
+  if ([0, 3, 4, 5].indexOf(board.length) < 0) return { msg: 'Complète le flop (3 cartes) pour le calcul.' };
+  const street = ['pre', , , 'flop', 'turn', 'river'][board.length];
+  const n = o.nOpp;
+  if (n < 1) return { msg: 'Tous tes adversaires se sont couchés : le pot est à toi.' };
+  const combos = o.prof ? setToCombos(parseRange(o.prof).set, null) : null;
+  // préflop, les joueurs encore à parler se couchent souvent : l'équité de repli se calcule contre 2 adversaires au plus
+  const nEq = street === 'pre' ? Math.min(n, 2) : n, lvl = COACH_LV[o.lvl] ? o.lvl : 'tres', LV = COACH_LV[lvl];
+  const sims = Math.max(2000, Math.round(LV.sims / nEq));
+  const eq = equityMulti(hero, board, nEq, combos, sims);
+  if (eq === null) return { msg: 'Calcul impossible avec ces cartes.' };
+  const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb, pos = o.pos;
+  const stackBB = stack != null && bb > 0 ? stack / bb : null;
+  const need = call > 0 ? call / (pot + call) : 0, fair = 1 / (nEq + 1);
+  const ctx = { hero, board, eq, need, fair, pot, call, stack, street, nOpp: nEq, pos, stackBB, bb, sit: o.sit || 'auto', sims };
+  let res = null, note;
+  if (street === 'pre') {
+    if (pos && bb > 0) {
+      ctx.stackBB = stackBB != null ? stackBB : 40;
+      ctx.callBB = call / bb; ctx.potBB = pot / bb;
+      try { res = levelPre(livePre(ctx), ctx, lvl); } catch (e) { res = null; }
+    }
+    note = res ? 'Conseil tiré de tes ranges (onglet Parcours) pour ' + RV_POS_FR[pos] + (stackBB != null ? ' à ' + nb(stackBB) + ' BB.' : ', tapis inconnu (40 BB supposés).') + ' Équité calculée contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + '.'
+      : (!pos ? 'Indique ta position pour un conseil selon tes ranges. ' : !(bb > 0) ? 'Indique la grosse blinde pour un conseil selon tes ranges. ' : '') + 'Conseil basé sur l\'équité seule.';
+  }
+  if (!res) {
+    res = livePost(ctx, lvl);
+    if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (o.prof ? ' jouant le top ' + o.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
+  }
+  return { res, eq, need, fair, call, pot, pos, stackBB, note, hero, board, street, lvl, evc: eq * (pot + call) - call };
+}
+// historique des mains (onglet Stats) : une main = deux cartes, un conseil retenu par tour
+function handLog() {
+  let hand = null;
+  return {
+    end() {
+      if (hand && Object.keys(hand.steps).length) {
+        const d = Store.d;
+        if (!Array.isArray(d.live)) d.live = [];
+        d.live.push(hand);
+        if (d.live.length > 300) d.live.splice(0, d.live.length - 300);
+        Store.save();
+      }
+      hand = null;
+    },
+    track(v, site) {
+      const key = v.hero.join();
+      if (!hand || hand.key !== key) { this.end(); hand = { key, t: Date.now(), hero: v.hero.slice(), board: [], site, steps: {} }; }
+      hand.board = v.board.slice();
+      if (v.pos) hand.pos = v.pos;
+      if (v.stackBB != null && v.street === 'pre') hand.sbb = Math.round(v.stackBB * 10) / 10;
+      hand.steps[v.street] = { k: v.res.k, a: v.res.label, eq: Math.round(v.eq * 1000) / 10, c: v.call, p: v.pot, lv: v.lvl };
+    }
+  };
+}
+
 function wLive(host) {
   const u = uid();
   let lvl0 = 'tres';
   try { const v = localStorage.getItem('table-finale-coach'); if (COACH_LV[v]) lvl0 = v; } catch (e) { /* ignoré */ }
   const st = { lvl: lvl0, cards: [null, null, null, null, null, null, null], pot: '1,5', call: '1', stack: '', bb: '1', opp: 1, oppMode: 'auto', posMode: 'auto', sit: 'auto', prof: '30%', autoOpp: null, autoPos: null };
-  let timer = null, pip = null, hand = null, lastView = null;
+  let timer = null, pip = null, lastView = null;
   const canPip = 'documentPictureInPicture' in window;
   const num = (f, label) => '<div class="field"><label for="l' + f + u + '">' + label + '</label><input id="l' + f + u + '" data-f="' + f + '" type="text" inputmode="decimal" autocomplete="off" value="' + esc(st[f]) + '"></div>';
   host.innerHTML =
@@ -2821,24 +2924,8 @@ function wLive(host) {
     schedule();
   }
   function schedule() { clearTimeout(timer); timer = later(compute, 60); }
-  function endHand() {
-    if (hand && Object.keys(hand.steps).length) {
-      const d = Store.d;
-      if (!Array.isArray(d.live)) d.live = [];
-      d.live.push(hand);
-      if (d.live.length > 300) d.live.splice(0, d.live.length - 300);
-      Store.save();
-    }
-    hand = null;
-  }
-  function track(hero, board, street, res, eq, ctx) {
-    const key = hero.join();
-    if (!hand || hand.key !== key) { endHand(); hand = { key, t: Date.now(), hero: hero.slice(), board: [], site: reader.active() ? reader.site() : 'manuel', steps: {} }; }
-    hand.board = board.slice();
-    if (ctx.pos) hand.pos = ctx.pos;
-    if (ctx.stackBB != null && street === 'pre') hand.sbb = Math.round(ctx.stackBB * 10) / 10;
-    hand.steps[street] = { k: res.k, a: res.label, eq: Math.round(eq * 1000) / 10, c: ctx.call, p: ctx.pot, lv: st.lvl };
-  }
+  const log = handLog();
+  const endHand = () => log.end();
   function show(v) {
     lastView = v;
     if (!v.res) out.innerHTML = '<p class="muted small" style="margin-top:14px">' + esc(v.msg) + '</p>';
@@ -2878,41 +2965,13 @@ function wLive(host) {
     renderPip();
   }
   function compute() {
-    const hero = st.cards.slice(0, 2), board = st.cards.slice(2).filter(c => c !== null);
-    if (hero.some(c => c === null)) { endHand(); show({ msg: 'Touche tes deux cartes pour commencer.' }); return; }
-    if ([0, 3, 4, 5].indexOf(board.length) < 0) { show({ msg: 'Complète le flop (3 cartes) pour le calcul.' }); return; }
-    const street = ['pre', , , 'flop', 'turn', 'river'][board.length];
-    const n = nOpp();
-    if (n < 1) { show({ msg: 'Tous tes adversaires se sont couchés : le pot est à toi.' }); return; }
-    let combos = null;
-    if (st.prof) combos = setToCombos(parseRange(st.prof).set, null);
-    // préflop, les joueurs encore à parler se couchent souvent : l'équité de repli se calcule contre 2 adversaires au plus
-    const nEq = street === 'pre' ? Math.min(n, 2) : n, LV = COACH_LV[st.lvl] || COACH_LV.tres;
-    const sims = Math.max(2000, Math.round(LV.sims / nEq));
-    const eq = equityMulti(hero, board, nEq, combos, sims);
-    if (eq === null) { show({ msg: 'Calcul impossible avec ces cartes.' }); return; }
-    const pot = Math.max(0, liveNum(st.pot) || 0), call = Math.max(0, liveNum(st.call) || 0);
-    const stack = liveNum(st.stack), bb = liveNum(st.bb);
-    const stackBB = stack != null && bb > 0 ? stack / bb : null;
-    const need = call > 0 ? call / (pot + call) : 0, fair = 1 / (nEq + 1);
-    const pos = posNow();
-    const ctx = { hero, board, eq, need, fair, pot, call, stack, street, nOpp: nEq, pos, stackBB, bb, sit: st.sit, sims };
-    let res = null, note;
-    if (street === 'pre') {
-      if (pos && bb > 0) {
-        ctx.stackBB = stackBB != null ? stackBB : 40;
-        ctx.callBB = call / bb; ctx.potBB = pot / bb;
-        try { res = levelPre(livePre(ctx), ctx, st.lvl); } catch (e) { res = null; }
-      }
-      note = res ? 'Conseil tiré de tes ranges (onglet Parcours) pour ' + RV_POS_FR[pos] + (stackBB != null ? ' à ' + nb(stackBB) + ' BB.' : ', tapis inconnu (40 BB supposés).') + ' Équité calculée contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + '.'
-        : (!pos ? 'Indique ta position (ou place le bouton du donneur et les sièges) pour un conseil selon tes ranges. ' : !(bb > 0) ? 'Indique la grosse blinde pour un conseil selon tes ranges. ' : '') + 'Conseil basé sur l\'équité seule.';
-    }
-    if (!res) {
-      res = livePost(ctx, st.lvl);
-      if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (st.prof ? ' jouant le top ' + st.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
-    }
-    track(hero, board, street, res, eq, Object.assign({}, ctx, { stackBB }));
-    show({ res, eq, need, fair, call, pos, stackBB, note, hero, board, evc: eq * (pot + call) - call });
+    const v = liveAdvise({
+      hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: nOpp(), prof: st.prof, lvl: st.lvl, sit: st.sit, pos: posNow(),
+      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(st.stack), bb: liveNum(st.bb)
+    });
+    if (v.noHand) log.end();
+    if (v.res) log.track(v, reader.active() ? reader.site() : 'manuel');
+    show(v);
   }
   host.addEventListener('click', e => {
     const c = e.target.closest('[data-c]'), sl = e.target.closest('[data-slot]'), v = e.target.closest('.seg [data-v]'), a = e.target.closest('[data-a]');
@@ -2938,6 +2997,142 @@ function wLive(host) {
   window.addEventListener('pagehide', () => endHand());
   paint();
 }
+
+/* ---------- Coach de poche : l'aide en direct au téléphone, en saisie rapide ---------- */
+const PK_KEY = 'table-finale-poche';
+const PK_RANKS = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+function pkPositions(n) {
+  const ks = [];
+  for (let k = 3; k < n; k++) ks.push(k);
+  ks.push(0, 1, 2);
+  const seen = [];
+  ks.filter(k => k < n || n === 2).forEach(k => { const p = posFromOffset(n === 2 ? k % 2 : k, n); if (seen.indexOf(p) < 0) seen.push(p); });
+  return seen;
+}
+function pkOffsetOf(pos, n) {
+  for (let k = n - 1; k >= 0; k--) if (posFromOffset(k, n) === pos) return k;
+  return 0;
+}
+function wPocket(root) {
+  const cfg = { bb: '1', players: 6, auto: true, prof: '30%', k: 3, stack: '' };
+  try { Object.assign(cfg, JSON.parse(localStorage.getItem(PK_KEY) || '{}')); } catch (e) { /* ignoré */ }
+  cfg.lvl = 'tres';
+  try { const v = localStorage.getItem('table-finale-coach'); if (COACH_LV[v]) cfg.lvl = v; } catch (e) { /* ignoré */ }
+  const saveCfg = () => { try { localStorage.setItem(PK_KEY, JSON.stringify(cfg)); localStorage.setItem('table-finale-coach', cfg.lvl); } catch (e) { /* ignoré */ } };
+  const log = handLog();
+  const st = { cards: [null, null, null, null, null, null, null], rank: null, suit: null, opp: cfg.players - 1, pot: '', call: '', open: false };
+  const pos = () => posFromOffset(cfg.k % cfg.players, cfg.players);
+  const bbN = () => liveNum(cfg.bb) || 1;
+  function blinds() {
+    const b = bbN(), p = pos();
+    st.pot = amtFmt(b * 1.5); st.call = amtFmt(p === 'BB' ? 0 : p === 'SB' ? b / 2 : b);
+  }
+  blinds();
+  let timer = null, last = null;
+  root.innerHTML =
+    '<div class="pk">' +
+    '<div class="pk-head"><a class="pk-back" href="#outils" aria-label="Retour aux outils">←</a><b>Coach de poche</b><span class="pk-street"></span><button class="btn sm" data-p="next">Main suivante</button></div>' +
+    '<div class="pk-res" aria-live="polite"></div>' +
+    '<div class="pk-cards"><div class="pk-slots" data-z="h"></div><span class="pk-sep"></span><div class="pk-slots" data-z="b"></div></div>' +
+    '<div class="pk-ranks">' + PK_RANKS.map(r => '<button data-r="' + r + '">' + (RANKS[r] === 'T' ? '10' : RANKS[r] === 'J' ? 'V' : RANKS[r] === 'Q' ? 'D' : RANKS[r] === 'K' ? 'R' : RANKS[r]) + '</button>').join('') + '</div>' +
+    '<div class="pk-suits">' + [0, 1, 2, 3].map(si => '<button data-s="' + si + '" class="' + (si === 1 || si === 2 ? 'red' : '') + '" aria-label="' + SUIT_NAME[SUITS[si]] + '">' + SUIT_SYM[SUITS[si]] + '</button>').join('') + '</div>' +
+    '<div class="pk-amts">' +
+      '<label>Pot<input data-f="pot" type="text" inputmode="decimal" autocomplete="off"></label>' +
+      '<label>À payer<input data-f="call" type="text" inputmode="decimal" autocomplete="off"></label>' +
+      '<label>Ton tapis<input data-f="stack" type="text" inputmode="decimal" autocomplete="off" placeholder="?"></label>' +
+    '</div>' +
+    '<div class="pk-row"><span class="pk-lbl">Position</span><div class="pk-chips" data-k="pos"></div></div>' +
+    '<div class="pk-row"><span class="pk-lbl">Adversaires</span><div class="pk-chips" data-k="opp"></div></div>' +
+    '<details class="pk-set"><summary>Réglages</summary>' +
+      '<div class="pk-row"><span class="pk-lbl">Coach</span><div class="pk-chips" data-k="lvl">' + COACH_ORDER.map(k => '<button data-v="' + k + '">' + COACH_LV[k].label.replace(' (calcul exact)', '') + '</button>').join('') + '</div></div>' +
+      '<div class="pk-row"><span class="pk-lbl">Leur style</span><div class="pk-chips" data-k="prof">' + LIVE_PROFILES.map(p => '<button data-v="' + p[0] + '">' + p[1] + '</button>').join('') + '</div></div>' +
+      '<div class="pk-row"><span class="pk-lbl">Joueurs à la table</span><div class="pk-chips" data-k="players">' + [2, 3, 4, 5, 6, 7, 8, 9].map(n => '<button data-v="' + n + '">' + n + '</button>').join('') + '</div></div>' +
+      '<div class="pk-amts"><label>Grosse blinde<input data-c="bb" type="text" inputmode="decimal" autocomplete="off"></label></div>' +
+      '<p class="small muted" style="margin:4px 0 8px">Laisse 1 pour tout saisir en grosses blindes (BB).</p>' +
+      '<label class="pk-check"><input type="checkbox" data-c="auto"> Avancer ma position à chaque main</label>' +
+    '</details>' +
+    '</div>';
+  const $p = s => $(s, root);
+  function chips(k, items, cur) { $p('.pk-chips[data-k=' + k + ']').innerHTML = items.map(i => '<button data-v="' + i[0] + '"' + (String(i[0]) === String(cur) ? ' class="on"' : '') + '>' + i[1] + '</button>').join(''); }
+  function paint() {
+    const used = new Set(st.cards.filter(c => c !== null));
+    const slot = i => { const c = st.cards[i]; return '<button class="pk-slot' + (c === null ? ' empty' : '') + '" data-i="' + i + '" aria-label="' + (c === null ? 'Emplacement vide' : 'Retirer cette carte') + '">' + (c === null ? '' : pcHTML(c, 'sm')) + '</button>'; };
+    $p('[data-z=h]').innerHTML = [0, 1].map(slot).join('');
+    $p('[data-z=b]').innerHTML = [2, 3, 4, 5, 6].map(slot).join('');
+    $$('.pk-ranks button', root).forEach(b => { const r = +b.dataset.r; b.classList.toggle('on', st.rank === r); b.disabled = [0, 1, 2, 3].every(si => used.has(r * 4 + si)) || (st.suit !== null && used.has(r * 4 + st.suit)); });
+    $$('.pk-suits button', root).forEach(b => { const si = +b.dataset.s; b.classList.toggle('on', st.suit === si); b.disabled = st.rank !== null && used.has(st.rank * 4 + si); });
+    chips('pos', pkPositions(cfg.players).map(p => [p, { HJ: 'HJ', CO: 'CO', BTN: 'BTN' }[p] || p]), pos());
+    chips('opp', Array.from({ length: Math.max(1, cfg.players - 1) }, (x, i) => [i + 1, i + 1]), st.opp);
+    $$('.pk-chips[data-k=lvl] button', root).forEach(b => b.classList.toggle('on', b.dataset.v === cfg.lvl));
+    $$('.pk-chips[data-k=prof] button', root).forEach(b => b.classList.toggle('on', b.dataset.v === cfg.prof));
+    $$('.pk-chips[data-k=players] button', root).forEach(b => b.classList.toggle('on', +b.dataset.v === cfg.players));
+    ['pot', 'call'].forEach(f => { const i = $p('[data-f=' + f + ']'); if (document.activeElement !== i) i.value = st[f]; });
+    const si = $p('[data-f=stack]'); if (document.activeElement !== si) si.value = cfg.stack || '';
+    const bi = $p('[data-c=bb]'); if (document.activeElement !== bi) bi.value = cfg.bb;
+    $p('[data-c=auto]').checked = !!cfg.auto;
+    const nb2 = st.cards.slice(2).filter(c => c !== null).length;
+    $p('.pk-street').textContent = ['Préflop', '', '', 'Flop', 'Turn', 'River'][nb2] || '';
+    clearTimeout(timer); timer = later(compute, 150);
+  }
+  function compute() {
+    const v = liveAdvise({
+      hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: st.opp, prof: cfg.prof, lvl: cfg.lvl, sit: 'auto', pos: pos(),
+      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(cfg.stack), bb: bbN()
+    });
+    last = v;
+    if (v.noHand) log.end();
+    if (v.res) log.track(v, 'téléphone');
+    const box = $p('.pk-res');
+    if (!v.res) { box.innerHTML = '<p class="pk-msg">' + esc(v.msg) + '</p>'; return; }
+    const col = LIVE_COL[v.res.k] || 'var(--brass)';
+    box.innerHTML = '<div class="pk-act" style="color:' + col + ';border-color:' + col + '">' + esc(v.res.label) + '</div>' +
+      '<div class="pk-nums"><span>Équité <b>' + fmt1(v.eq * 100) + ' %</b></span>' + (v.call > 0 ? '<span>Seuil <b>' + fmt1(v.need * 100) + ' %</b></span>' : '<span>Part <b>' + fmt1(v.fair * 100) + ' %</b></span>') + '<span>' + esc(COACH_LV[cfg.lvl].label.replace(' (calcul exact)', '')) + '</span></div>' +
+      '<p class="pk-why">' + esc(v.res.why) + '</p>' +
+      (v.res.lines.length ? '<button class="pk-more" data-p="more">' + (st.open ? 'Moins de détails' : 'Pourquoi ?') + '</button>' + (st.open ? '<ul class="plain small pk-lines">' + v.res.lines.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '') : '');
+  }
+  function place(c) {
+    const i = st.cards.indexOf(null);
+    if (i < 0 || st.cards.indexOf(c) >= 0) return;
+    st.cards[i] = c; st.rank = null; st.suit = null;
+    if (i >= 2 && st.call !== '0') st.call = '0';
+  }
+  function nextHand() {
+    log.end();
+    if (cfg.auto && st.cards[0] !== null) cfg.k = (cfg.k - 1 + cfg.players) % cfg.players;
+    st.cards = [null, null, null, null, null, null, null]; st.rank = null; st.suit = null; st.opp = cfg.players - 1; st.open = false;
+    blinds(); saveCfg(); paint();
+  }
+  root.addEventListener('click', e => {
+    const r = e.target.closest('[data-r]'), su = e.target.closest('[data-s]'), sl = e.target.closest('[data-i]'), ch = e.target.closest('.pk-chips [data-v]'), a = e.target.closest('[data-p]');
+    if (r) { const v = +r.dataset.r; if (st.suit !== null) place(v * 4 + st.suit); else st.rank = st.rank === v ? null : v; paint(); }
+    else if (su) { const v = +su.dataset.s; if (st.rank !== null) place(st.rank * 4 + v); else st.suit = st.suit === v ? null : v; paint(); }
+    else if (sl) { st.cards[+sl.dataset.i] = null; paint(); }
+    else if (ch) {
+      const k = ch.parentNode.dataset.k, v = ch.dataset.v;
+      if (k === 'pos') { cfg.k = pkOffsetOf(v, cfg.players); if (st.cards.slice(2).every(c => c === null)) blinds(); }
+      else if (k === 'opp') st.opp = +v;
+      else if (k === 'players') { cfg.players = +v; cfg.k = Math.min(cfg.k, cfg.players - 1); st.opp = Math.min(st.opp, cfg.players - 1); if (st.opp < 1) st.opp = cfg.players - 1; }
+      else cfg[k] = v;
+      saveCfg(); paint();
+    } else if (a) {
+      if (a.dataset.p === 'next') nextHand();
+      if (a.dataset.p === 'more') { st.open = !st.open; compute(); }
+    }
+  });
+  root.addEventListener('input', e => {
+    const f = e.target.dataset.f, c = e.target.dataset.c;
+    if (f === 'stack') cfg.stack = e.target.value;
+    else if (f) st[f] = e.target.value;
+    if (c === 'bb') cfg.bb = e.target.value;
+    if (c === 'auto') cfg.auto = e.target.checked;
+    if (f === 'stack' || c) saveCfg();
+    clearTimeout(timer); timer = later(compute, 250);
+  });
+  const onLeave = () => { if (!root.contains($('.pk', root)) || location.hash !== '#coach') { log.end(); window.removeEventListener('hashchange', onLeave); } };
+  window.addEventListener('hashchange', onLeave);
+  paint();
+}
+VIEWS.coach = root => wPocket(root);
 
 /* ---------- Historique des mains lues (onglet Stats) ---------- */
 function liveStatsHTML() {
@@ -2967,6 +3162,7 @@ const OUTILS_NOTE = '<p class="rule-note"><b>Étude uniquement.</b> Le simulateu
 
 VIEWS.outils = root => {
   root.innerHTML = '<h1>Outils</h1><p class="muted">Une aide en direct pour les sites qui l\'autorisent, et des calculateurs pour étudier après tes sessions.</p>' + OUTILS_NOTE +
+    '<a class="pk-link" href="#coach"><b>Coach de poche</b><span>L\'aide en direct au téléphone : cartes en deux touches, conseil toujours visible.</span><i aria-hidden="true">→</i></a>' +
     '<h2>Aide en direct</h2><p class="rule-note"><b>Pour les sites qui l\'autorisent</b>, comme HOP Poker (article 8.4 de son règlement). La lecture de l\'écran et la fenêtre flottante fonctionnent sur ordinateur. Chaque main lue est enregistrée dans l\'onglet Stats. Ne l\'utilise pas sur Winamax ou tout autre site qui interdit l\'assistance en jeu.</p><div id="tl"></div>' +
     '<h2>Revue de main</h2><div id="t0"></div>' +
     '<h2>Simulateur d\'équité</h2><div id="t1"></div>' +
