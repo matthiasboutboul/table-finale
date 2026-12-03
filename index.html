@@ -3794,6 +3794,8 @@ VIEWS.stats = root => {
 /* ============ TABLE : moteur d'une main de No-Limit Hold'em ============ */
 const LEVELS = [[25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600], [400, 800], [500, 1000], [700, 1400], [1000, 2000], [1500, 3000]];
 const LEVEL_HANDS = 10;
+// partie rapide à 3 : 500 jetons (25 BB), blindes qui montent toutes les 3 mains, un seul gagnant
+const FAST_LEVELS = [[10, 20], [15, 30], [20, 40], [25, 50], [30, 60], [40, 80], [50, 100], [60, 120], [80, 160], [100, 200], [125, 250], [150, 300], [200, 400], [250, 500]];
 const PAID_PLACES = 2;
 const POS_LABELS = {
   6: ['BTN', 'SB', 'BB', 'UTG', 'HJ', 'CO'],
@@ -3861,9 +3863,10 @@ function startHand(g) {
   }
   const n = ring.length;
   g.handNo++;
-  if (g.handNo > 1 && g.handsInLevel >= LEVEL_HANDS) { g.level = Math.min(LEVELS.length - 1, g.level + 1); g.handsInLevel = 0; }
+  const LV = g.levels || LEVELS;
+  if (g.handNo > 1 && g.handsInLevel >= (g.levelHands || LEVEL_HANDS)) { g.level = Math.min(LV.length - 1, g.level + 1); g.handsInLevel = 0; }
   g.handsInLevel++;
-  const sb = LEVELS[g.level][0], bb = LEVELS[g.level][1];
+  const sb = LV[g.level][0], bb = LV[g.level][1];
   const deck = shuffle(freshDeck());
   const labels = POS_LABELS[n];
   ring.forEach((p, i) => {
@@ -4064,7 +4067,8 @@ const TABLES = {
   mixte: { name: 'Table mixte', desc: 'Régulier, agressif, station, serré et régulier : un peu de tout.', bots: ['tag', 'lag', 'station', 'nit', 'tag'] },
   serree: { name: 'Table serrée', desc: 'Surtout des joueurs prudents. Vole leurs blindes, mais respecte leurs grosses mises.', bots: ['nit', 'nit', 'tag', 'nit', 'tag'] },
   agressive: { name: 'Table agressive', desc: 'Des relances partout. Apprends à payer et à choisir tes combats.', bots: ['lag', 'maniac', 'lag', 'tag', 'maniac'] },
-  stations: { name: 'Table de stations', desc: 'Ils paient tout. Mise pour la valeur, ne bluffe pas.', bots: ['station', 'station', 'tag', 'station', 'nit'] }
+  stations: { name: 'Table de stations', desc: 'Ils paient tout. Mise pour la valeur, ne bluffe pas.', bots: ['station', 'station', 'tag', 'station', 'nit'] },
+  rapide: { name: 'Partie rapide à 3', desc: '3 joueurs, 500 jetons, blindes qui montent toutes les 3 mains. Un seul gagnant : tout se joue au tapis ou couché.', bots: ['tag', 'lag'], fast: true }
 };
 const CALL_PCT = { UTG: 9, HJ: 11, CO: 14, BTN: 19, SB: 17, BB: 20 };
 const RESHOVE_PCT = { UTG: 8, HJ: 10, CO: 13, BTN: 18, SB: 18, BB: 18 };
@@ -4371,7 +4375,7 @@ function ev(grade, headline, lines, extra) { return Object.assign({ grade, headl
 const handLine = (key, pct) => key + ' (' + handNameFr(key) + ') : ' + fmt1(EQ_RANDOM[key]) + ' % d\'équité contre une main au hasard, ' + RANK_INDEX[key] + 'e main sur 169.';
 
 function coachAdvice(h, p) {
-  if (h.n <= 2) return { skip: 'À deux joueurs, les ranges deviennent bien plus larges. Pas de verdict : joue au feeling.' };
+  if (h.n < 2) return { skip: 'Tu es seul dans le coup.' };
   return h.street === 'pre' ? advicePre(h, p) : advicePost(h, p);
 }
 
@@ -4388,7 +4392,8 @@ function advicePre(h, p) {
   if (raises === 0 && limpers === 0) {
     if (L.canCheck) return { skip: 'Tout le monde s\'est couché : tu peux checker.' };
     const push = stackBB <= 16;
-    const range = push ? pushRange(pos, clamp(stackBB, 5, 15)) : RFI[pos];
+    // en tête-à-tête, la petite blinde (le bouton) ouvre bien plus large qu'à table pleine
+    const range = push ? pushRange(pos, clamp(stackBB, 5, 15)) : (h.n === 2 && pos === 'SB' ? topPercent(65) : RFI[pos]);
     if (!range) return { skip: 'Pas de verdict pour cette position.' };
     const cut = setPct(range), inR = range.has(key), border = Math.abs(pct - cut) <= (push ? 2.5 : 3);
     const base = [
@@ -4627,6 +4632,8 @@ function coachHint(h, p, adv) {
 
 /* ============ TABLE : interface de jeu ============ */
 const SEATS = [[50, 88], [11, 70], [11, 29], [50, 10], [89, 29], [89, 70]];
+const SEATS3 = [[50, 88], [15, 32], [85, 32]];
+const seatPos = (g, id) => (g.players.length === 3 ? SEATS3[id] : SEATS[id]);
 const GRADE_TXT = { bon: 'Bon coup', limite: 'Limite', erreur: 'Erreur' };
 const GRADE_CLS = { bon: 'ok', limite: 'lim', erreur: 'no' };
 const KIND_FR = {
@@ -4663,8 +4670,9 @@ VIEWS.table = root => {
 
 /* ---------- Déroulement ---------- */
 function tbStart() {
-  const o = TB.opts;
-  const g = newGame({ startChips: o.chips, bots: TABLES[o.table].bots });
+  const o = TB.opts, T = TABLES[o.table];
+  const g = newGame({ startChips: T.fast ? 500 : o.chips, bots: T.bots });
+  g.levels = T.fast ? FAST_LEVELS : LEVELS; g.levelHands = T.fast ? 3 : LEVEL_HANDS; g.paid = T.fast ? 1 : PAID_PLACES;
   g.kinds = {}; g.saved = false; g.opts = Object.assign({}, o);
   TB.g = g; TB.abandonArmed = false;
   tbNextHand();
@@ -4753,7 +4761,7 @@ function tbFinish() {
   if (!g.saved) {
     g.saved = true;
     const sim = Store.d.sim, s = g.stats;
-    sim.games.push({ t: Date.now(), table: g.opts.table, n: g.players.length, place: hero.place || g.players.length, hands: s.hands, good: s.good, border: s.border, bad: s.bad });
+    sim.games.push({ t: Date.now(), table: g.opts.table, n: g.players.length, paid: g.paid || PAID_PLACES, place: hero.place || g.players.length, hands: s.hands, good: s.good, border: s.border, bad: s.bad });
     if (sim.games.length > 30) sim.games.shift();
     sim.hands += s.hands; sim.vpip += s.vpip; sim.pfr += s.pfr;
     Store.save();
@@ -4821,27 +4829,29 @@ function tbSetupHTML() {
     '</div></div>' +
     '<div class="panel"><h3>2. Tes adversaires</h3>' +
     profs.map(k => '<p class="opp"><b>' + esc(PROFILES[k].label) + '</b><br><span class="muted">' + esc(PROFILES[k].desc) + '</span></p>').join('') + '</div>' +
-    '<div class="panel"><h3>3. Stack de départ</h3><div class="seg">' +
+    (T.fast ? '<div class="panel"><h3>3. Stack de départ</h3><p>500 jetons, soit 25 grosses blindes au départ. Les blindes montent toutes les 3 mains : très vite, chaque décision se joue au tapis ou couché.</p></div>'
+    : '<div class="panel"><h3>3. Stack de départ</h3><div class="seg">' +
     CHIP_CHOICES.map(c => '<button data-act="chips" data-v="' + c[0] + '"' + (c[0] === o.chips ? ' class="on"' : '') + '>' + c[1] + ' · ' + c[2] + '</button>').join('') +
-    '</div><p class="muted small">Les blindes montent toutes les ' + LEVEL_HANDS + ' mains. Plus le stack est court, plus les décisions se jouent au push ou fold.</p></div>' +
+    '</div><p class="muted small">Les blindes montent toutes les ' + LEVEL_HANDS + ' mains. Plus le stack est court, plus les décisions se jouent au push ou fold.</p></div>') +
     '<div class="panel"><h3>4. Coach</h3><div class="seg">' +
     MODE_CHOICES.map(c => '<button data-act="mode" data-v="' + c[0] + '"' + (c[0] === o.mode ? ' class="on"' : '') + '>' + c[1] + '</button>').join('') +
     '</div><p class="muted small">' + esc(MODE_CHOICES.find(c => c[0] === o.mode)[2]) + '</p></div>' +
-    '<button class="btn" data-act="go">Lancer le tournoi</button>' +
-    '<p class="note">6 joueurs, mêmes stacks au départ, ' + PAID_PLACES + ' places payées : la 3e place est la bulle. Jetons fictifs. Le coach compare tes décisions à des ranges simplifiées et à l\'équité estimée contre la main adverse probable : c\'est un repère, pas un solveur. Il ne note pas les pots à plus de deux joueurs.</p>';
+    '<button class="btn" data-act="go">' + (T.fast ? 'Lancer la partie rapide' : 'Lancer le tournoi') + '</button>' +
+    '<p class="note">' + (T.fast ? '3 joueurs, un seul gagnant : la partie se termine en tête-à-tête.' : '6 joueurs, mêmes stacks au départ, ' + PAID_PLACES + ' places payées : la 3e place est la bulle.') + ' Jetons fictifs. Le coach compare tes décisions à des ranges simplifiées et à l\'équité estimée contre la main adverse probable : c\'est un repère, pas un solveur. Il ne note pas les pots à plus de deux joueurs.</p>';
 }
 
 function tbHeadHTML(g, h) {
-  const alive = g_alive(g).length;
-  const badge = alive <= PAID_PLACES ? '<span class="badge jade">Dans l\'argent</span>' : alive === PAID_PLACES + 1 ? '<span class="badge verm">Bulle</span>' : '';
-  const left = LEVEL_HANDS - g.handsInLevel;
+  const alive = g_alive(g).length, paid = g.paid || PAID_PLACES;
+  const badge = paid === 1 ? (alive === 2 ? '<span class="badge verm">Tête-à-tête</span>' : '')
+    : alive <= paid ? '<span class="badge jade">Dans l\'argent</span>' : alive === paid + 1 ? '<span class="badge verm">Bulle</span>' : '';
+  const left = (g.levelHands || LEVEL_HANDS) - g.handsInLevel;
   return '<div class="tb-head"><div><b>Niveau ' + (h.level + 1) + '</b> · blindes ' + h.sb + ' / ' + h.bb +
     '<br><span class="muted small">Main ' + h.no + ' · ' + (left <= 0 ? 'niveau suivant à la prochaine main' : 'niveau suivant dans ' + (left + 1) + ' mains') + '</span></div>' +
-    '<div class="tb-r">' + alive + ' joueurs ' + badge + '<br><span class="muted small">' + PAID_PLACES + ' places payées</span></div></div>';
+    '<div class="tb-r">' + alive + ' joueurs ' + badge + '<br><span class="muted small">' + (paid === 1 ? 'Un seul gagnant' : paid + ' places payées') + '</span></div></div>';
 }
 
 function tbSeatHTML(g, h, p, winners) {
-  const i = p.id, pos = SEATS[i];
+  const i = p.id, pos = seatPos(g, i);
   const inH = h.ring.indexOf(p) >= 0;
   const gone = p.out && !inH;
   const folded = inH && p.folded;
@@ -4866,7 +4876,7 @@ function tbFeltHTML(g, h) {
   if (h.done && h.result) h.result.pots.forEach(pt => pt.winners.forEach(w => winners.add(w)));
   const seats = g.players.map(p => tbSeatHTML(g, h, p, winners)).join('');
   const bets = h.done ? '' : h.ring.filter(p => p.bet > 0).map(p => {
-    const s = SEATS[p.id];
+    const s = seatPos(g, p.id);
     return '<div class="bet" style="left:' + (s[0] + (50 - s[0]) * 0.42) + '%;top:' + (s[1] + (50 - s[1]) * 0.42) + '%"><i></i>' + nb(p.bet / h.bb) + '</div>';
   }).join('');
   let board = '';
@@ -4999,7 +5009,9 @@ function tbFinalHTML() {
   const total = s.good + s.border + s.bad;
   const acc = total ? Math.round(s.good / total * 100) : null;
   const title = place === 1 ? 'Victoire !' : 'Tu finis ' + ordFr(place);
-  const sub = place <= PAID_PLACES ? 'Dans l\'argent : place payée.' : place === PAID_PLACES + 1 ? 'Sur la bulle : si près des places payées.' : 'Hors des places payées.';
+  const paid = g.paid || PAID_PLACES;
+  const sub = paid === 1 ? (place === 1 ? 'Tu remportes la partie rapide.' : place === 2 ? 'Battu en tête-à-tête.' : 'Éliminé le premier.')
+    : place <= paid ? 'Dans l\'argent : place payée.' : place === paid + 1 ? 'Sur la bulle : si près des places payées.' : 'Hors des places payées.';
   const kinds = Object.keys(g.kinds).filter(k => g.kinds[k].n > 0).sort((a, b) => g.kinds[b].bad / g.kinds[b].n - g.kinds[a].bad / g.kinds[a].n);
   const kindRows = kinds.map(k => {
     const x = g.kinds[k], ok = x.n - x.bad - x.lim, a = ok / x.n * 100, cls = a >= 80 ? 'hi' : a >= 60 ? 'mid' : 'low';
@@ -5026,7 +5038,7 @@ function simStatsHTML() {
   if (!dec && !s.games.length) return '<p class="muted">Joue un tournoi dans l\'onglet Table : tes résultats et tes fuites apparaîtront ici.</p><a class="btn sm" href="#table">Aller à la table</a>';
   const places = s.games.map(g => g.place), best = places.length ? Math.min.apply(null, places) : null;
   const avg = places.length ? places.reduce((a, b) => a + b, 0) / places.length : null;
-  const itm = places.filter(x => x <= PAID_PLACES).length;
+  const itm = s.games.filter(x => x.place <= (x.paid || PAID_PLACES)).length;
   const rows = Object.keys(s.kinds).filter(k => s.kinds[k].n >= 3).sort((a, b) => s.kinds[b].bad / s.kinds[b].n - s.kinds[a].bad / s.kinds[a].n).map(k => {
     const x = s.kinds[k], a = (x.n - x.bad - x.lim) / x.n * 100, cls = a >= 80 ? 'hi' : a >= 60 ? 'mid' : 'low';
     return '<div class="statrow"><span class="nm">' + esc(KIND_FR[k] || k) + '<br><span class="muted small">' + x.n + ' décisions · ' + x.bad + ' erreurs</span></span><span class="pc2">' + fmt0(a) + ' %</span><div class="bar"><i class="' + cls + '" style="width:' + a + '%"></i></div></div>';
