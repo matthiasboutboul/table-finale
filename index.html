@@ -2547,19 +2547,24 @@ function mountScreenReader(host, api) {
     if (!bb) return dbg('1', null);
     const W = bb[2] - bb[0] + 1, H = bb[3] - bb[1] + 1;
     if (W < 16 || H < 16) return dbg('2', null);
-    const inkR = new Uint8Array(W * H), inkB = new Uint8Array(W * H);
-    let red = 0, blk = 0;
+    // encre par couleur : rouge, noire, et pour les jeux « 4 couleurs » bleue (♦) et verte (♣)
+    const inkR = new Uint8Array(W * H), inkB = new Uint8Array(W * H), inkBl = new Uint8Array(W * H), inkG = new Uint8Array(W * H);
+    let red = 0, blk = 0, blu = 0, grn = 0;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11;
-      if (R > 110 && R > G * 1.5 && R > B * 1.5) { inkR[y * W + x] = 1; red++; }
-      else if (lum < 120 && !(G > R + 20 && G > B + 10)) { inkB[y * W + x] = 1; blk++; }
+      const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11, k = y * W + x;
+      if (R > 110 && R > G * 1.5 && R > B * 1.5) { inkR[k] = 1; red++; }
+      else if (B > 100 && B > R * 1.4 && B > G * 1.1) { inkBl[k] = 1; blu++; }
+      else if (G > 80 && G > R * 1.4 && G > B * 1.2) { inkG[k] = 1; grn++; }
+      else if (lum < 120) { inkB[k] = 1; blk++; }
     }
-    if (red + blk < W * H * 0.01) return dbg('3', null);
-    const isRed = red > blk * 1.2, ink = isRed ? inkR : inkB;
+    if (red + blk + blu + grn < W * H * 0.01) return dbg('3', null);
+    const col = [['r', red], ['k', blk], ['b', blu], ['g', grn]].sort((a, b) => b[1] - a[1])[0][0];
+    const isRed = col === 'r', ink = col === 'r' ? inkR : col === 'b' ? inkBl : col === 'g' ? inkG : inkB;
+    info0.col = col;
     // image pour le moteur de texte : encre noire sur fond blanc
     const P0 = 24, oc = mk(W + P0 * 2, H + P0 * 2), ox = oc.getContext('2d'), im = ox.createImageData(oc.width, oc.height);
     im.data.fill(255);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (inkR[y * W + x] || inkB[y * W + x]) { const j = ((y + P0) * oc.width + x + P0) * 4; im.data[j] = im.data[j + 1] = im.data[j + 2] = 0; }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k = y * W + x; if (inkR[k] || inkB[k] || inkBl[k] || inkG[k]) { const j = ((y + P0) * oc.width + x + P0) * 4; im.data[j] = im.data[j + 1] = im.data[j + 2] = 0; } }
     ox.putImageData(im, 0, 0);
     const w = await ocrWorker();
     let words = [];
@@ -2597,7 +2602,13 @@ function mountScreenReader(host, api) {
         used.add(c); ub[0] = Math.min(ub[0], c.x0); ub[1] = Math.min(ub[1], c.y0); ub[2] = Math.max(ub[2], c.x1); ub[3] = Math.max(ub[3], c.y1); grew = true;
       });
     }
-    const v = maskVec(ink, W, ub, 20), allowed = isRed ? [1, 2] : [0, 3], score = {};
+    const v = maskVec(ink, W, ub, 20), allowed = col === 'r' ? [1, 2] : col === 'b' ? [2] : col === 'g' ? [3] : [0, 3], score = {};
+    // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
+    if (allowed.length === 1) {
+      suitRefs().forEach(ref => { if (ref.si === allowed[0]) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
+      info0.suit = allowed[0] + ' ' + (score[allowed[0]] || 0).toFixed(2);
+      return score[allowed[0]] >= 0.5 ? dbg('ok 4c', RANK_OCR[rk.t] * 4 + allowed[0]) : dbg('4c forme', null);
+    }
     suitRefs().forEach(ref => { if (allowed.indexOf(ref.si) >= 0) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
     const [a, b] = allowed.map(si => [si, score[si] || 0]).sort((x, y) => y[1] - x[1]);
     // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥)
