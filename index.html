@@ -1939,6 +1939,20 @@ function suitRefs() {
       if (bb) out.push({ si, v: maskVec(m, S, bb, 20) });
     }
   });
+  // les mêmes symboles dessinés en tout petit puis agrandis : flous comme le petit symbole du coin d'une carte
+  const t = document.createElement('canvas'); t.width = t.height = 32;
+  const tx = t.getContext('2d', { willReadFrequently: true });
+  ['sans-serif', 'serif'].forEach(font => [9, 11, 13, 15, 18].forEach(pxs => {
+    for (let si = 0; si < 4; si++) {
+      tx.fillStyle = '#fff'; tx.fillRect(0, 0, 32, 32); tx.fillStyle = '#000'; tx.font = pxs + 'px ' + font; tx.textAlign = 'center'; tx.textBaseline = 'middle';
+      tx.fillText(SUIT_SYM[SUITS[si]], 16, 17);
+      x.clearRect(0, 0, S, S); x.fillStyle = '#fff'; x.fillRect(0, 0, S, S); x.imageSmoothingEnabled = true; x.drawImage(t, 0, 0, S, S);
+      const d = x.getImageData(0, 0, S, S).data, m = new Uint8Array(S * S);
+      for (let i = 0; i < m.length; i++) m[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11 < 128 ? 1 : 0;
+      const bb = bboxOf(m, S, S);
+      if (bb) out.push({ si, v: maskVec(m, S, bb, 20), small: true });
+    }
+  }));
   return (_suitRefs = out);
 }
 const RANK_OCR = { A: 12, K: 11, R: 11, Q: 10, D: 10, J: 9, V: 9, T: 8, 10: 8, 9: 7, 8: 6, 7: 5, 6: 4, 5: 3, 4: 2, 3: 1, 2: 0 };
@@ -1995,7 +2009,7 @@ function scrLoad() {
   Object.keys(m.profiles).forEach(k => { m.profiles[k] = Object.assign(scrBlank(), m.profiles[k]); });
   Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; if (q.preset === 'poker-master' && !q.auto) q.auto = scrPM(); delete q.preset; });
   // images de cartes de l'ancien format (12×16) : abandonnées, elles se réapprennent seules par lecture directe
-  Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; q.tpl = (q.tpl || []).filter(t => t.q && t.q.length === 912); });
+  Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; q.tpl = (q.tpl || []).filter(t => t.q && t.q.length === 912 && t.qd); });
   const hop = m.profiles['HOP Poker'];
   if (!hop) m.profiles['HOP Poker'] = Object.assign(scrBlank(), { auto: scrPM() });
   else if (!hop.auto && !hop.noPreset && hop.cards.length < 7) hop.auto = scrPM();
@@ -2102,11 +2116,12 @@ function mountScreenReader(host, api) {
     const vw = video.videoWidth, vh = video.videoHeight, FW = 640, FH = Math.max(1, Math.round(vh * FW / vw));
     fcan.width = FW; fcan.height = FH; fctx.drawImage(video, 0, 0, FW, FH);
     const d = fctx.getImageData(0, 0, FW, FH).data, rows = new Array(FH).fill(0), cols = new Array(FW).fill(0);
-    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const i = (y * FW + x) * 4, q = hsv(d[i], d[i + 1], d[i + 2]); if (q[1] >= 0.25 && q[2] >= 0.15 && hueDist(q[0], hue) <= 22) { rows[y]++; cols[x]++; } }
-    let mr = 0, mc = 0; rows.forEach(v => { mr = Math.max(mr, v); }); cols.forEach(v => { mc = Math.max(mc, v); });
-    if (mr < FW * 0.15 || mc < FH * 0.15) return null;
-    const y0 = rows.findIndex(v => v >= mr * 0.6), y1 = FH - 1 - rows.slice().reverse().findIndex(v => v >= mr * 0.6);
-    const x0 = cols.findIndex(v => v >= mc * 0.6), x1 = FW - 1 - cols.slice().reverse().findIndex(v => v >= mc * 0.6);
+    const mask = new Uint8Array(FW * FH);
+    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const i = (y * FW + x) * 4, q = hsv(d[i], d[i + 1], d[i + 2]); if (q[1] >= 0.25 && q[2] >= 0.15 && hueDist(q[0], hue) <= 22) { mask[y * FW + x] = 1; rows[y]++; cols[x]++; } }
+    // le tapis = la plus grande zone de sa couleur, rectangle ou ovale
+    const big = components(mask, FW, FH).sort((a, b) => b.n - a.n)[0];
+    if (!big || big.n < FW * FH * 0.05) return null;
+    const x0 = big.x0, x1 = big.x1, y0 = big.y0, y1 = big.y1;
     if (y1 - y0 < FH * 0.15 || x1 - x0 < FW * 0.15) return null;
     const sx = vw / FW, sy = vh / FH;
     return { left: x0 * sx, right: (x1 + 1) * sx, top: y0 * sy, bottom: (y1 + 1) * sy };
@@ -2144,7 +2159,7 @@ function mountScreenReader(host, api) {
     const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); m[i] = mn > 190 && mx - mn < 50 ? 1 : 0; }
     return components(m, W, H).map(c => ({ x0: c.x0 * sc, y0: c.y0 * sc, x1: (c.x1 + 1) * sc, y1: (c.y1 + 1) * sc, n: c.n * sc * sc }))
-      .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0; return h > fh * 0.07 && h < fh * 0.35 && c.n / (w * h) > 0.6 && c.x0 > f.left - fh * 0.1 && c.x1 < f.right + fh * 0.1 && c.y0 > f.top - fh * 0.1 && c.y1 < f.bottom + fh * 0.2; })
+      .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0; return h > fh * 0.05 && h < fh * 0.35 && c.n / (w * h) > 0.5 && c.x0 > f.left - fh * 0.1 && c.x1 < f.right + fh * 0.1 && c.y0 > f.top - fh * 0.1 && c.y1 < f.bottom + fh * 0.45; })
       .map(c => Object.assign(c, { w: c.x1 - c.x0, h: c.y1 - c.y0, cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, ar: (c.y1 - c.y0) / (c.x1 - c.x0) }));
   }
   // au moins 3 cartes de même taille alignées : le tableau (complété jusqu'à 5 au même pas)
@@ -2198,18 +2213,23 @@ function mountScreenReader(host, api) {
       const U = (x, y, w, h) => toU(L, x, y, w, h);
       // 2) cartes blanches : le tableau (s'il est là) et tes deux cartes, les plus basses
       const comps = whiteCards(f);
+      if (window.__tfDebug) window.__tfDebug.push({ why: 'detect', felt: [f.left, f.top, f.right, f.bottom].map(Math.round), comps: comps.map(c => [c.x0, c.y0, c.w, c.h, +c.ar.toFixed(2)].map(v => Math.round(v * 100) / 100)) });
       const singles = comps.filter(c => c.ar >= 1.15 && c.ar <= 1.8);
       const board = boardRow(singles, f);
       const inBoard = c => board && board.some(b => c.cx > b[0] && c.cx < b[0] + b[2] && c.cy > b[1] && c.cy < b[1] + b[3]);
       const rest = comps.filter(c => !inBoard(c) && c.ar >= 0.5 && c.ar <= 1.8).sort((a, b) => b.cy - a.cy);
       let hero = null;
+      // d'abord une paire de cartes semblables côte à côte (même coupées en bas par un cadre)
       for (const c of rest) {
+        const mate = rest.find(o => o !== c && Math.abs(o.cy - c.cy) < c.h * 0.2 && Math.abs(o.h - c.h) < c.h * 0.2 && Math.abs(o.w - c.w) < c.w * 0.35 && Math.abs(o.cx - c.cx) < c.w * 1.8 && Math.abs(o.cx - c.cx) > c.w * 0.5);
+        if (mate) { const pr2 = [c, mate].sort((a, b) => a.x0 - b.x0); hero = pr2.map(o => [o.x0, o.y0, o.w, o.h]); break; }
+      }
+      // sinon, une seule tache plus large qu'une carte : deux cartes qui se chevauchent
+      if (!hero) for (const c of rest) {
         if (c.ar < 1.15) {
           const cw = Math.min(c.w * 0.75, c.h / 1.4), c2x = c.x1 - cw;
           hero = [[c.x0, c.y0, Math.max(cw * 0.3, c2x - c.x0), c.h], [c2x, c.y0, cw, c.h]]; break;
         }
-        const mate = rest.find(o => o !== c && o.ar >= 1.15 && Math.abs(o.cy - c.cy) < c.h * 0.2 && Math.abs(o.h - c.h) < c.h * 0.2 && Math.abs(o.cx - c.cx) < c.w * 1.8);
-        if (mate) { const pr2 = [c, mate].sort((a, b) => a.x0 - b.x0); hero = pr2.map(o => [o.x0, o.y0, o.w, o.h]); break; }
       }
       if (!hero) throw new Error('Je ne vois pas tes deux cartes. Relance la détection pendant une main où tu as tes cartes en main.');
       const cardH = hero[1][3], heroBox = [Math.min(hero[0][0], hero[1][0]), hero[0][1], Math.max(hero[0][0] + hero[0][2], hero[1][0] + hero[1][2]), hero[0][1] + cardH];
@@ -2363,6 +2383,7 @@ function mountScreenReader(host, api) {
   const CARD_W = 24, CARD_H = 32, CARD_N = CARD_W * CARD_H + 6 * 8 * 3;
   const ccan = mk(CARD_W, CARD_H), cctx = ccan.getContext('2d', { willReadFrequently: true });
   const ccan2 = mk(6, 8), cctx2 = ccan2.getContext('2d', { willReadFrequently: true });
+  const dcan = mk(32, 16), dctx = dcan.getContext('2d', { willReadFrequently: true });
   function sampleCard(z) {
     const r = px(z);
     cctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, CARD_W, CARD_H);
@@ -2373,11 +2394,15 @@ function mountScreenReader(host, api) {
     for (let i = 0; i < L.length; i++) { const y = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; L[i] = y; if (y > 170) bright++; }
     for (let i = 0, k = 0; i < d2.length; i += 4) { C[k++] = d2[i]; C[k++] = d2[i + 1]; C[k++] = d2[i + 2]; }
     const norm = a => { let m = 0; for (let i = 0; i < a.length; i++) m += a[i]; m /= a.length; let n = 0; for (let i = 0; i < a.length; i++) { a[i] -= m; n += a[i] * a[i]; } n = Math.sqrt(n) || 1; for (let i = 0; i < a.length; i++) a[i] /= n; };
-    norm(L); norm(C);
+    // détail du haut de la carte (45 %), là où est la valeur : distingue un Valet d'un 2 du même symbole
+    dctx.drawImage(video, r.sx, r.sy, r.sw, r.sh * 0.45, 0, 0, 32, 16);
+    const dd = dctx.getImageData(0, 0, 32, 16).data, D = new Float32Array(512);
+    for (let i = 0; i < 512; i++) D[i] = dd[i * 4] * 0.3 + dd[i * 4 + 1] * 0.59 + dd[i * 4 + 2] * 0.11;
+    norm(L); norm(C); norm(D);
     const v = new Float32Array(CARD_N);
     for (let i = 0; i < L.length; i++) v[i] = L[i] * 0.85;
     for (let i = 0; i < C.length; i++) v[L.length + i] = C[i] * 0.53;
-    return { v, bright: bright / L.length, r };
+    return { v, vd: D, bright: bright / L.length, r };
   }
   function sampleColor(z) {
     const r = px(z);
@@ -2523,9 +2548,10 @@ function mountScreenReader(host, api) {
     for (let i = 0; i < 7; i++) {
       if (!p.cards[i]) { res.cards.push(null); smps.push(null); continue; }
       const smp = sampleCard(p.cards[i]); smps.push(smp);
-      const m = p.tpl.length ? bestCos(smp.v, p.tpl) : { s: -1, t: null };
-      // une image mémorisée ne vaut que pour une carte quasi identique ; une carte seulement ressemblante est relue
-      if (m.s >= 0.975) res.cards.push(m.t.c >= 0 ? m.t.c : null);
+      // une image mémorisée ne vaut que pour une carte quasi identique, haut de la carte (la valeur) compris ;
+      // une carte seulement ressemblante est relue
+      const m = matchCard(smp);
+      if (m) res.cards.push(m.c >= 0 ? m.c : null);
       else if (smp.bright < 0.22) res.cards.push(null);
       else res.cards.push('?');
     }
@@ -2561,12 +2587,20 @@ function mountScreenReader(host, api) {
     api.refresh();
   }
   function endTeach() { teach = null; teachBox.hidden = true; teachBox.innerHTML = ''; api.refresh(); }
+  function matchCard(smp) {
+    const cands = [];
+    for (const t of P().tpl) { const s1 = bestCos(smp.v, [t]).s; if (s1 >= 0.975) cands.push([s1, t]); }
+    cands.sort((a, b) => b[0] - a[0]);
+    for (const [, t] of cands) if (t.qd && bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s >= 0.97) return t;
+    return null;
+  }
   function learnCard(c, smp) {
     const p = P();
-    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.975);
+    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.975 || !t.qd || bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s < 0.97);
     const same = p.tpl.filter(t => t.c === c);
     if (same.length >= 6) p.tpl.splice(p.tpl.indexOf(same[0]), 1);
-    p.tpl.push(Object.assign({ c }, quantVec(smp.v)));
+    const qd = quantVec(smp.vd);
+    p.tpl.push(Object.assign({ c, qd: qd.q, nd: qd.n }, quantVec(smp.v)));
     save();
   }
   // lit une carte inconnue directement : la valeur par le moteur de texte, la couleur par l'encre, le symbole par sa forme
@@ -2611,8 +2645,49 @@ function mountScreenReader(host, api) {
     const r = smp.r, H0 = 220, W0 = Math.max(40, Math.round(r.sw * H0 / r.sh));
     const cv = mk(W0, H0), cx = cv.getContext('2d', { willReadFrequently: true });
     cx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, W0, H0);
-    const d = cx.getImageData(0, 0, W0, H0).data, white = new Uint8Array(W0 * H0);
-    for (let i = 0; i < W0 * H0; i++) { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2], mx = Math.max(R, G, B), mn = Math.min(R, G, B); white[i] = mn > 185 && mx - mn < 60 ? 1 : 0; }
+    let d = cx.getImageData(0, 0, W0, H0).data, white = new Uint8Array(W0 * H0);
+    const isWhite = i => { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2], mx = Math.max(R, G, B), mn = Math.min(R, G, B); return mn > 185 && mx - mn < 60 ? 1 : 0; };
+    for (let i = 0; i < W0 * H0; i++) white[i] = isWhite(i);
+    // carte penchée : on mesure l'inclinaison de la face blanche et on la redresse
+    {
+      let n = 0, sx = 0, sy = 0;
+      for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) if (white[y * W0 + x]) { n++; sx += x; sy += y; }
+      if (n > 50) {
+        const mx0 = sx / n, my0 = sy / n;
+        // pente des bords gauche et droit de la face blanche (milieu de la carte, sans les coins arrondis)
+        let y0w = H0, y1w = -1;
+        for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) if (white[y * W0 + x]) { if (y < y0w) y0w = y; y1w = y; break; }
+        const slope = side => {
+          const pts = [];
+          for (let y = Math.round(y0w + (y1w - y0w) * 0.2); y <= y0w + (y1w - y0w) * 0.8; y += 2) {
+            let xe = -1;
+            if (side < 0) { for (let x = 0; x < W0; x++) if (white[y * W0 + x]) { xe = x; break; } }
+            else { for (let x = W0 - 1; x >= 0; x--) if (white[y * W0 + x]) { xe = x; break; } }
+            if (xe >= 0) pts.push([y, xe]);
+          }
+          if (pts.length < 6) return null;
+          const my = pts.reduce((a, q) => a + q[0], 0) / pts.length, mxe = pts.reduce((a, q) => a + q[1], 0) / pts.length;
+          let num = 0, den = 0, res = 0;
+          pts.forEach(q => { num += (q[0] - my) * (q[1] - mxe); den += (q[0] - my) ** 2; });
+          const k = den ? num / den : 0;
+          pts.forEach(q => { res += (q[1] - mxe - k * (q[0] - my)) ** 2; });
+          return Math.sqrt(res / pts.length) < 2.5 ? k : null;
+        };
+        const kl = slope(-1), kr = slope(1), ks = [kl, kr].filter(k => k !== null);
+        // les deux bords doivent pencher pareil (sinon c'est un bord caché par l'autre carte, ou un dessin)
+        const k = ks.length === 2 && Math.abs(kl - kr) < 0.06 ? (kl + kr) / 2 : ks.length === 1 ? ks[0] : 0;
+        let tilt = -Math.atan(k) * 180 / Math.PI;
+        if (Math.abs(tilt) < 2.5) tilt = 0;
+        info0.tilt = Math.round(tilt);
+        if (Math.abs(tilt) >= 2.5 && Math.abs(tilt) <= 25) {
+          const c2 = mk(W0, H0), x2 = c2.getContext('2d', { willReadFrequently: true });
+          x2.fillStyle = '#000'; x2.fillRect(0, 0, W0, H0);
+          x2.translate(mx0, my0); x2.rotate(-tilt * Math.PI / 180); x2.translate(-mx0, -my0); x2.drawImage(cv, 0, 0);
+          d = x2.getImageData(0, 0, W0, H0).data;
+          for (let i = 0; i < W0 * H0; i++) white[i] = isWhite(i);
+        }
+      }
+    }
     const bb = bboxOf(white, W0, H0);
     if (!bb) return dbg('1', null);
     const W = bb[2] - bb[0] + 1, H = bb[3] - bb[1] + 1;
@@ -2620,7 +2695,10 @@ function mountScreenReader(host, api) {
     // encre par couleur : rouge, noire, et pour les jeux « 4 couleurs » bleue (♦) et verte (♣)
     const inkR = new Uint8Array(W * H), inkB = new Uint8Array(W * H), inkBl = new Uint8Array(W * H), inkG = new Uint8Array(W * H);
     let red = 0, blk = 0, blu = 0, grn = 0;
+    const spanL = new Int32Array(H).fill(W), spanR = new Int32Array(H).fill(-1);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (white[(bb[1] + y) * W0 + bb[0] + x]) { if (x < spanL[y]) spanL[y] = x; spanR[y] = x; }
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (x < spanL[y] || x > spanR[y]) continue;
       const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11, k = y * W + x;
       const q = hsv(R, G, B);
       if (q[1] > 0.35 && q[2] > 0.3) {
@@ -2653,63 +2731,110 @@ function mountScreenReader(host, api) {
       .filter(t => t.t).sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
     // « 1 » et « 0 » côte à côte : un 10
     toks.forEach((t, i) => { const n = toks[i + 1]; if (t.t === '1' && n && n.t === '0' && Math.abs(n.y0 - t.y0) < (t.y1 - t.y0) * 0.5) { t.t = '10'; t.x1 = n.x1; n.t = ''; } });
-    const rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => (b.y1 - b.y0) * b.conf - (a.y1 - a.y0) * a.conf)[0];
+    let rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => (b.y1 - b.y0) * b.conf - (a.y1 - a.y0) * a.conf)[0];
+    if (!rk) {
+      // seconde lecture : le coin en haut à gauche seul, agrandi (cartes « à coin » : petite valeur et gros symbole central)
+      const cw = Math.max(8, Math.round(W * 0.5)), ch = Math.max(8, Math.round(H * 0.42)), Z = 2, P1 = 16;
+      const cc = mk(cw * Z + P1 * 2, ch * Z + P1 * 2), cx2 = cc.getContext('2d');
+      cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cc.width, cc.height); cx2.imageSmoothingEnabled = false;
+      cx2.drawImage(oc, P0, P0, cw, ch, P1, P1, cw * Z, ch * Z);
+      try {
+        await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: 'A23456789JQKTVDR10' });
+        const res = await w.recognize(cc, {}, { blocks: true, text: true });
+        const ws = res.data.words || [];
+        const ct = ws.map(x => ({ t: String(x.text || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), x0: (x.bbox.x0 - P1) / Z, y0: (x.bbox.y0 - P1) / Z, x1: (x.bbox.x1 - P1) / Z, y1: (x.bbox.y1 - P1) / Z, conf: x.confidence }))
+          .filter(t => t.t in RANK_OCR && t.conf >= 60).sort((a, b) => a.y0 - b.y0);
+        rk = ct[0];
+        info0.corner = ws.map(x => x.text + ':' + Math.round(x.confidence)).join(' ');
+      } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
+    }
     info0.toks = toks.map(t => t.t + ':' + Math.round(t.conf)).join(' ');
     if (!rk) return dbg('4', null);
-    // symbole : la tache d'encre la plus proche sous la valeur
+    // symbole : deux candidats, la tache la plus proche sous la valeur, et la plus grande tache
+    // (le gros symbole central des cartes « à coin », plus net que le petit symbole du coin)
     const rcx = (rk.x0 + rk.x1) / 2, rcy = (rk.y0 + rk.y1) / 2, rh = rk.y1 - rk.y0;
     const allComps = components(ink, W, H).filter(c => c.n >= 6 && !(c.x1 >= rk.x0 - 2 && c.x0 <= rk.x1 + 2 && c.y1 >= rk.y0 - 2 && c.y0 <= rk.y1 + 2));
     const comps = allComps.filter(c => c.n >= 20 && c.y1 - c.y0 >= rh * 0.25);
     const below = comps.filter(c => (c.y0 + c.y1) / 2 > rcy);
     const pool = below.length ? below : comps;
-    const sc = pool.sort((a, b) => Math.hypot((a.x0 + a.x1) / 2 - rcx, a.y0 - rk.y1) - Math.hypot((b.x0 + b.x1) / 2 - rcx, b.y0 - rk.y1))[0];
-    if (!sc) return dbg('5', null);
-    // un symbole peut être coupé en morceaux (la tige d'un pique, d'un trèfle) : on regroupe les morceaux voisins
-    const ub = [sc.x0, sc.y0, sc.x1, sc.y1], used = new Set([sc]), gap = Math.max(2, rh * 0.15);
-    for (let grew = true; grew;) {
-      grew = false;
-      allComps.forEach(c => {
-        if (used.has(c) || c.x0 > ub[2] + gap || c.x1 < ub[0] - gap || c.y0 > ub[3] + gap || c.y1 < ub[1] - gap) return;
-        used.add(c); ub[0] = Math.min(ub[0], c.x0); ub[1] = Math.min(ub[1], c.y0); ub[2] = Math.max(ub[2], c.x1); ub[3] = Math.max(ub[3], c.y1); grew = true;
-      });
-    }
-    const v = maskVec(ink, W, ub, 20), allowed = col === 'r' ? [1, 2] : col === 'b' ? [2] : col === 'g' ? [3] : [0, 3], score = {};
+    const nearest = pool.slice().sort((a, b) => Math.hypot((a.x0 + a.x1) / 2 - rcx, a.y0 - rk.y1) - Math.hypot((b.x0 + b.x1) / 2 - rcx, b.y0 - rk.y1))[0];
+    const largest = comps.slice().sort((a, b) => b.n - a.n)[0];
+    if (!nearest && !largest) return dbg('5', null);
+    const allowed = col === 'r' ? [1, 2] : col === 'b' ? [2] : col === 'g' ? [3] : [0, 3];
     const tint = cardTint(smp.r), byTint = tint ? tintSuit(tint, allowed) : null;
     const done = si => { learnTint(si, tint); return RANK_OCR[rk.t] * 4 + si; };
-    if (byTint !== null) {
-      // la teinte apprise sur ce site désigne un symbole : on vérifie que la forme ne le contredit pas nettement
-      const sc = {}; suitRefs().forEach(ref => { sc[ref.si] = Math.max(sc[ref.si] || -1, vcorr(v, ref.v)); });
-      const other = allowed.filter(si => si !== byTint).reduce((m, si) => Math.max(m, sc[si] || -1), -1);
-      info0.tint = byTint + ' ' + (sc[byTint] || 0).toFixed(2) + ' vs ' + other.toFixed(2);
-      if ((sc[byTint] || -1) >= 0.45 && (sc[byTint] || -1) >= other - 0.15) return dbg('ok teinte', done(byTint));
-    }
-    // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
-    if (allowed.length === 1) {
-      suitRefs().forEach(ref => { if (ref.si === allowed[0]) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
-      info0.suit = allowed[0] + ' ' + (score[allowed[0]] || 0).toFixed(2);
-      return score[allowed[0]] >= 0.5 ? dbg('ok 4c', done(allowed[0])) : dbg('4c forme', null);
-    }
-    suitRefs().forEach(ref => { if (allowed.indexOf(ref.si) >= 0) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
-    const [a, b] = allowed.map(si => [si, score[si] || 0]).sort((x, y) => y[1] - x[1]);
-    // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥)
-    if (a[1] >= 0.6 && a[1] - b[1] < 0.05) {
+    const site = P().suitSmall || {};
+    const judge = (seed, isNearest) => { const st = { v: null }; const out = judge0(seed, isNearest, st); out.v = st.v; return out; };
+    const judge0 = (seed, isNearest, st) => {
+      // un symbole peut être coupé en morceaux (la tige d'un pique, d'un trèfle) : on regroupe les morceaux voisins
+      const ub = [seed.x0, seed.y0, seed.x1, seed.y1], used = new Set([seed]), gap = Math.max(2, rh * 0.15);
+      for (let grew = true; grew;) {
+        grew = false;
+        allComps.forEach(c => {
+          if (used.has(c) || c.x0 > ub[2] + gap || c.x1 < ub[0] - gap || c.y0 > ub[3] + gap || c.y1 < ub[1] - gap) return;
+          used.add(c); ub[0] = Math.min(ub[0], c.x0); ub[1] = Math.min(ub[1], c.y0); ub[2] = Math.max(ub[2], c.x1); ub[3] = Math.max(ub[3], c.y1); grew = true;
+        });
+      }
+      const v = maskVec(ink, W, ub, 20), sc = {};
+      st.v = v;
+      // petit symbole du coin : on le compare d'abord à ceux déjà vus sur ce site, dessinés exactement pareil
+      if (isNearest && allowed.length === 2 && allowed.every(si => site[si] && site[si].length)) {
+        const ss = allowed.map(si => [si, Math.max.apply(null, site[si].map(q => vcorr(v, q)))]).sort((a, b) => b[1] - a[1]);
+        if (ss[0][1] >= 0.8 && ss[0][1] - ss[1][1] >= 0.06) return { si: ss[0][0], why: 'coin appris', v };
+      }
+      // symboles de référence nets ; les petits flous ne servent qu'aux tout petits symboles, quand les nets hésitent
+      suitRefs().forEach(ref => { if (!ref.small) sc[ref.si] = Math.max(sc[ref.si] === undefined ? -1 : sc[ref.si], vcorr(v, ref.v)); });
+      const srcH = (ub[3] - ub[1] + 1) * r.sh / H0;
+      if (srcH <= 14 && allowed.length === 2) {
+        const [p1, p2] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
+        if (p1[1] - p2[1] < 0.05) {
+          const s2 = {};
+          suitRefs().forEach(ref => { if (ref.small && allowed.indexOf(ref.si) >= 0) s2[ref.si] = Math.max(s2[ref.si] === undefined ? -1 : s2[ref.si], vcorr(v, ref.v)); });
+          const [q1, q2] = allowed.map(si => [si, s2[si]]).sort((x, y) => y[1] - x[1]);
+          if (q1[1] >= 0.6 && q1[1] - q2[1] >= 0.08) return { si: q1[0], why: 'petit symbole' };
+        }
+      }
+      if (byTint !== null) {
+        // la teinte apprise sur ce site désigne un symbole : on vérifie que la forme ne le contredit pas nettement
+        const other = allowed.filter(si => si !== byTint).reduce((m, si) => Math.max(m, sc[si]), -1);
+        if (sc[byTint] >= 0.45 && sc[byTint] >= other - 0.15) return { si: byTint, why: 'ok teinte', v };
+      }
+      // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
+      if (allowed.length === 1) return sc[allowed[0]] >= 0.5 ? { si: allowed[0], why: 'ok 4c', v } : { si: null, why: '4c forme' };
+      const [a, b] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
+      if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', m: a[1] - b[1], v };
+      if (a[1] < 0.6) return { si: null, why: 'forme faible' };
+      // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
       const row = f => {
         const y = Math.round(ub[1] + (ub[3] - ub[1]) * f);
         let x0 = -1, x1 = -1, runs = 0, prev = 0;
         for (let x = ub[0]; x <= ub[2]; x++) { const on = ink[y * W + x]; if (on && !prev) runs++; if (on) { if (x0 < 0) x0 = x; x1 = x; } prev = on; }
         return { w: x1 < 0 ? 0 : (x1 - x0 + 1) / (ub[2] - ub[0] + 1), runs };
       };
+      // cœur ou carreau : le haut du cœur est rempli (deux arrondis), celui du carreau est une pointe
+      const fillTop = f0 => { let n = 0, t = 0; for (let y = ub[1]; y < ub[1] + (ub[3] - ub[1] + 1) * f0; y++) for (let x = ub[0]; x <= ub[2]; x++) { t++; n += ink[y * W + x]; } return t ? n / t : 0; };
+      if (isRed) { const ft = fillTop(0.25); if (ft >= 0.62) return { si: 1, why: 'haut rempli' }; if (ft <= 0.5) return { si: 2, why: 'haut en pointe' }; }
       const t1 = row(0.08), t2 = row(0.14), tip = (t1.w + t2.w) / 2, notch = t1.runs >= 2 || t2.runs >= 2;
-      info0.tip = tip.toFixed(2) + (notch ? ' creux' : '');
-      // on ne tranche que si la forme est franche ; sinon mieux vaut demander que se tromper
       const pointed = tip < 0.2 && !notch, round = notch || tip > 0.45;
-      if (!pointed && !round) return dbg('forme douteuse', null);
-      const pick = isRed ? (pointed ? 2 : 1) : (pointed ? 0 : 3);
-      return dbg('forme', done(pick));
+      if (!pointed && !round) return { si: null, why: 'forme douteuse ' + tip.toFixed(2) };
+      return { si: isRed ? (pointed ? 2 : 1) : (pointed ? 0 : 3), why: 'forme' };
+    };
+    const seeds = [nearest, largest].filter((c, i, arr) => c && arr.indexOf(c) === i);
+    const res = seeds.map(c => Object.assign(judge(c, c === nearest), { near: c === nearest }));
+    info0.rank = rk.t; info0.cands = res.map(r => r.why + ':' + r.si).join(' | ');
+    const picks = res.filter(r => r.si !== null);
+    if (!picks.length) return dbg(res[0].why, null);
+    // les deux symboles se contredisent : on demande plutôt que de deviner
+    if (picks.some(r => r.si !== picks[0].si)) return dbg('contradiction', null);
+    // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site
+    const nr = res.find(x => x.near && x.v);
+    if (nr && nearest !== largest) {
+      const p = P(); p.suitSmall = p.suitSmall || {};
+      const l = p.suitSmall[picks[0].si] || (p.suitSmall[picks[0].si] = []);
+      l.push(Array.from(nr.v, x => Math.round(x * 100) / 100)); if (l.length > 6) l.shift();
+      save();
     }
-    info0.rank = rk.t; info0.suit = a.concat(b).map(x => typeof x === 'number' && x < 1 ? x.toFixed(2) : x).join(' ');
-    if (a[1] < 0.6 || a[1] - b[1] < 0.05) return dbg('6', null);
-    return dbg('ok', done(a[0]));
+    return dbg(picks[0].why, done(picks[0].si));
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
   function startAuto(smp, key) {
@@ -2774,13 +2899,15 @@ function mountScreenReader(host, api) {
     if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (teach && teach.kind === 'card' && p.cards[teach.i]) {
       const smp = sampleCard(p.cards[teach.i]), img = $('img', teachBox);
+      // une autre carte est arrivée à cet endroit sans réponse : on referme et on retente la lecture
+      if (!teach.manual && teach.key && autoKey(smp) !== teach.key && !autoFail.has(autoKey(smp))) { endTeach(); return; }
       teach.smp = smp;
       if (img) img.src = crop(smp.r, 72, 100);
       if (!teach.manual && r.cards[teach.i] !== '?') endTeach();
     }
     if (!teach) {
       const failed = unk.find(i => !skip.has('c' + i) && autoFail.has(autoKey(r.smps[i])));
-      if (failed !== undefined) askTeach({ kind: 'card', i: failed, smp: r.smps[failed] });
+      if (failed !== undefined) askTeach({ kind: 'card', i: failed, smp: r.smps[failed], key: autoKey(r.smps[failed]) });
       else if (r.unk && r.unk.kind !== 'card') askTeach(r.unk);
     }
     const pm = preset() && preset().kind === 'pm';
@@ -2884,7 +3011,7 @@ function mountScreenReader(host, api) {
     const menu = b.closest('details'); if (menu) menu.open = false;
     if (s === 'start') start();
     else if (s === 'stop') stop();
-    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.tint = {}; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
+    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
     else if (s === 'none' && teach) { learnCard(-1, teach.smp); endTeach(); info(); }
     
     else if ((s === 'seatin' || s === 'seatout') && teach) {
