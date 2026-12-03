@@ -1954,23 +1954,31 @@ function parseHead(t) {
 
 // lecture des montants : Tesseract.js, chargé à la demande depuis le CDN
 const OCR_BASE = 'https://cdn.jsdelivr.net/npm/';
-let _ocr = null, _ocrFail = 0;
-function ocrWorker() {
-  if (_ocr) return _ocr;
-  if (Date.now() - _ocrFail < 30000) return Promise.reject(new Error('ocr'));
-  _ocr = new Promise((res, rej) => {
-    if (window.Tesseract) { res(); return; }
-    const sc = document.createElement('script');
-    sc.src = OCR_BASE + 'tesseract.js@5.1.1/dist/tesseract.min.js';
-    sc.onload = () => res(); sc.onerror = () => rej(new Error('script'));
-    document.head.appendChild(sc);
-  }).then(() => window.Tesseract.createWorker('eng', 1, {
+// deux moteurs indépendants : 0 pour les montants, 1 pour les cartes, pour qu'ils ne fassent pas la queue
+let _tessScript = null;
+const _ocr = [null, null], _ocrFail = [0, 0];
+function ocrWorker(slot) {
+  slot = slot || 0;
+  if (_ocr[slot]) return _ocr[slot];
+  if (Date.now() - _ocrFail[slot] < 30000) return Promise.reject(new Error('ocr'));
+  if (!_tessScript) {
+    _tessScript = new Promise((res, rej) => {
+      if (window.Tesseract) { res(); return; }
+      const sc = document.createElement('script');
+      sc.src = OCR_BASE + 'tesseract.js@5.1.1/dist/tesseract.min.js';
+      sc.onload = () => res(); sc.onerror = () => rej(new Error('script'));
+      document.head.appendChild(sc);
+    });
+    _tessScript.catch(() => { _tessScript = null; });
+  }
+  const pr = _tessScript.then(() => window.Tesseract.createWorker('eng', 1, {
     workerPath: OCR_BASE + 'tesseract.js@5.1.1/dist/worker.min.js',
     corePath: OCR_BASE + 'tesseract.js-core@5.1.1',
     langPath: OCR_BASE + '@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
   })).then(async w => { await w.setParameters({ tessedit_pageseg_mode: '7' }); return w; });
-  _ocr.catch(() => { _ocr = null; _ocrFail = Date.now(); });
-  return _ocr;
+  _ocr[slot] = pr;
+  pr.catch(() => { _ocr[slot] = null; _ocrFail[slot] = Date.now(); });
+  return pr;
 }
 // corrige les confusions courantes dans les groupes qui contiennent des chiffres (O→0, l→1…)
 function ocrText(t) {
@@ -2423,9 +2431,12 @@ function mountScreenReader(host, api) {
     return { c, sig: W + ':' + sig, r };
   }
   async function ocrRound() {
-    const p = P(), keys = AMT_KEYS.filter(k => p.amt[k]).concat(p.amt.head ? ['head'] : []);
-    if (!keys.length) return;
-    const preps = {}; keys.forEach(k => { preps[k] = ocrPrep(p.amt[k]); });
+    const p = P(), keys0 = ['call', 'pot', 'stack', 'bb'].filter(k => p.amt[k]).concat(p.amt.head ? ['head'] : []);
+    if (!keys0.length) return;
+    const preps = {}; keys0.forEach(k => { preps[k] = ocrPrep(p.amt[k]); });
+    // d'abord les zones qui ont changé, dans l'ordre d'importance (mise à payer, pot, tapis, blindes)
+    const changed = k => !preps[k].empty && !(ocrCache[k] && ocrCache[k].sig === preps[k].sig);
+    const keys = keys0.filter(changed).concat(keys0.filter(k => !changed(k)));
     let w;
     try { w = await ocrWorker(); ocrState = 'ok'; } catch (e) { ocrState = 'off'; keys.forEach(k => { seen.amt[k] = '?'; }); return; }
     for (const k of keys) {
@@ -2626,7 +2637,7 @@ function mountScreenReader(host, api) {
     im.data.fill(255);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k = y * W + x; if (inkR[k] || inkB[k] || inkBl[k] || inkG[k]) { const j = ((y + P0) * oc.width + x + P0) * 4; im.data[j] = im.data[j + 1] = im.data[j + 2] = 0; } }
     ox.putImageData(im, 0, 0);
-    const w = await ocrWorker();
+    const w = await ocrWorker(1);
     let words = [];
     try {
       // bloc de texte d'abord (lit bien un gros chiffre seul), puis texte épars en secours
@@ -2702,13 +2713,13 @@ function mountScreenReader(host, api) {
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
   function startAuto(smp, key) {
-    autoBusy = true; ocrBusy = true;
+    autoBusy = true;
     autoCard(smp).then(c => {
       if (c == null) { autoFail.add(key); return; }
       learnCard(c, smp);
       autoNote = ' Dernière carte lue toute seule : ' + cardLabel(c) + '.';
       lastSig = ''; info();
-    }).catch(() => { autoFail.add(key); }).finally(() => { autoBusy = false; ocrBusy = false; });
+    }).catch(() => { autoFail.add(key); }).finally(() => { autoBusy = false; });
   }
   function drawOverlay(W, H) {
     const p = P(), z0 = { cards: p.cards.slice(), seats: p.seats.slice() };
@@ -2732,7 +2743,7 @@ function mountScreenReader(host, api) {
     if (!host.isConnected) { stop(); return; }
     if (!video.videoWidth) return;
     const W = Math.min(960, video.videoWidth), H = Math.round(W * video.videoHeight / video.videoWidth);
-    const visible = !document.hidden;
+    const visible = !document.hidden && (calib || drag || tick % 2 === 0);
     if (visible) {
       if (view.width !== W) { view.width = W; view.height = H; }
       vctx.drawImage(video, 0, 0, W, H);
@@ -2742,14 +2753,14 @@ function mountScreenReader(host, api) {
     if (calib) return;
     tick++;
     if (detecting) return;
-    if (preset() && (!layout || tick % 4 === 1)) {
+    if (preset() && (!layout || tick % 10 === 1)) {
       const L = applyPreset();
       if (!L) { if (layout !== false) { layout = false; info(); } return; }
       const first = !layout; layout = L; if (first) info();
       const a = preset();
       if (a.kind !== 'pm' && a.cards[0] && !a.cards[2] && detectBoard(L)) { detectMsg = 'Tableau repéré : les cartes du flop, du turn et de la river seront lues à cet endroit.'; info(); }
     }
-    if (!p.cards[0] || !p.cards[1] || tick % 2) return;
+    if (!p.cards[0] || !p.cards[1]) return;
     const r = read();
     const heroKey = r.cards.slice(0, 2).join();
     if (heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
@@ -2759,9 +2770,8 @@ function mountScreenReader(host, api) {
     // cartes inconnues : lecture directe d'abord, une à une, même pendant qu'une question est ouverte
     const unk = r.cards.map((c, i) => (c === '?' ? i : -1)).filter(i => i >= 0 && r.smps[i]);
     const todo = unk.filter(i => !(teach && teach.kind === 'card' && teach.i === i) && !autoFail.has(autoKey(r.smps[i])));
-    if (todo.length && !autoBusy && !ocrBusy) startAuto(r.smps[todo[0]], autoKey(r.smps[todo[0]]));
-    const cardWaiting = todo.length > 0;
-    if (!ocrBusy && !autoBusy && !cardWaiting && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
+    if (todo.length && !autoBusy) startAuto(r.smps[todo[0]], autoKey(r.smps[todo[0]]));
+    if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (teach && teach.kind === 'card' && p.cards[teach.i]) {
       const smp = sampleCard(p.cards[teach.i]), img = $('img', teachBox);
       teach.smp = smp;
@@ -2788,7 +2798,7 @@ function mountScreenReader(host, api) {
   function setClock(win) {
     if (loop) clockWin.clearInterval(loop);
     clockWin = win || window; loop = null;
-    if (stream) loop = clockWin.setInterval(frame, 250);
+    if (stream) loop = clockWin.setInterval(frame, 150);
   }
   function stop() {
     if (stream) stream.getTracks().forEach(t => t.stop());
@@ -3086,6 +3096,8 @@ function livePost(ctx, lv) {
   return { k, label, why, lines };
 }
 
+// équité gardée tant que les cartes, le nombre d'adversaires et leur style ne changent pas
+const EQ_CACHE = new Map();
 // calcul commun du conseil : aide en direct (ordinateur) et coach de poche (téléphone)
 function liveAdvise(o) {
   const hero = o.hero, board = o.board;
@@ -3098,7 +3110,9 @@ function liveAdvise(o) {
   // préflop, les joueurs encore à parler se couchent souvent : l'équité de repli se calcule contre 2 adversaires au plus
   const nEq = street === 'pre' ? Math.min(n, 2) : n, lvl = COACH_LV[o.lvl] ? o.lvl : 'tres', LV = COACH_LV[lvl];
   const sims = Math.max(2000, Math.round(LV.sims / nEq));
-  const eq = equityMulti(hero, board, nEq, combos, sims);
+  const ek = hero.join() + '|' + board.join() + '|' + nEq + '|' + (o.prof || '') + '|' + sims;
+  let eq = EQ_CACHE.get(ek);
+  if (eq === undefined) { eq = equityMulti(hero, board, nEq, combos, sims); EQ_CACHE.set(ek, eq); if (EQ_CACHE.size > 400) EQ_CACHE.delete(EQ_CACHE.keys().next().value); }
   if (eq === null) return { msg: 'Calcul impossible avec ces cartes.' };
   const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb, pos = o.pos;
   const stackBB = stack != null && bb > 0 ? stack / bb : null;
@@ -3214,7 +3228,7 @@ function wLive(host) {
     $('[data-t=opp]', host).textContent = st.autoOpp != null ? '(lus : ' + st.autoOpp + ')' : '';
     schedule();
   }
-  function schedule() { clearTimeout(timer); timer = later(compute, 60); }
+  function schedule() { clearTimeout(timer); timer = later(compute, 25); }
   const log = handLog();
   const endHand = () => log.end();
   function show(v) {
