@@ -1986,6 +1986,8 @@ function scrLoad() {
   }
   Object.keys(m.profiles).forEach(k => { m.profiles[k] = Object.assign(scrBlank(), m.profiles[k]); });
   Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; if (q.preset === 'poker-master' && !q.auto) q.auto = scrPM(); delete q.preset; });
+  // images de cartes de l'ancien format (12×16) : abandonnées, elles se réapprennent seules par lecture directe
+  Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; q.tpl = (q.tpl || []).filter(t => t.q && t.q.length === 912); });
   const hop = m.profiles['HOP Poker'];
   if (!hop) m.profiles['HOP Poker'] = Object.assign(scrBlank(), { auto: scrPM() });
   else if (!hop.auto && !hop.noPreset && hop.cards.length < 7) hop.auto = scrPM();
@@ -2349,6 +2351,26 @@ function mountScreenReader(host, api) {
     btnOwner = j;
     return posFromOffset(n - 1 - j, n);
   }
+  // image d'une carte pour la reconnaître : luminance fine (24×32, assez pour distinguer un 5 d'un 8) et couleurs grossières (6×8)
+  const CARD_W = 24, CARD_H = 32, CARD_N = CARD_W * CARD_H + 6 * 8 * 3;
+  const ccan = mk(CARD_W, CARD_H), cctx = ccan.getContext('2d', { willReadFrequently: true });
+  const ccan2 = mk(6, 8), cctx2 = ccan2.getContext('2d', { willReadFrequently: true });
+  function sampleCard(z) {
+    const r = px(z);
+    cctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, CARD_W, CARD_H);
+    cctx2.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, 6, 8);
+    const d = cctx.getImageData(0, 0, CARD_W, CARD_H).data, d2 = cctx2.getImageData(0, 0, 6, 8).data;
+    const L = new Float32Array(CARD_W * CARD_H), C = new Float32Array(6 * 8 * 3);
+    let bright = 0;
+    for (let i = 0; i < L.length; i++) { const y = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; L[i] = y; if (y > 170) bright++; }
+    for (let i = 0, k = 0; i < d2.length; i += 4) { C[k++] = d2[i]; C[k++] = d2[i + 1]; C[k++] = d2[i + 2]; }
+    const norm = a => { let m = 0; for (let i = 0; i < a.length; i++) m += a[i]; m /= a.length; let n = 0; for (let i = 0; i < a.length; i++) { a[i] -= m; n += a[i] * a[i]; } n = Math.sqrt(n) || 1; for (let i = 0; i < a.length; i++) a[i] /= n; };
+    norm(L); norm(C);
+    const v = new Float32Array(CARD_N);
+    for (let i = 0; i < L.length; i++) v[i] = L[i] * 0.85;
+    for (let i = 0; i < C.length; i++) v[L.length + i] = C[i] * 0.53;
+    return { v, bright: bright / L.length, r };
+  }
   function sampleColor(z) {
     const r = px(z);
     tctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, SCR_W, SCR_H);
@@ -2489,9 +2511,10 @@ function mountScreenReader(host, api) {
     const p = P(), res = { cards: [], amt: {}, seats: [], unk: null }, smps = [];
     for (let i = 0; i < 7; i++) {
       if (!p.cards[i]) { res.cards.push(null); smps.push(null); continue; }
-      const smp = sampleColor(p.cards[i]); smps.push(smp);
+      const smp = sampleCard(p.cards[i]); smps.push(smp);
       const m = p.tpl.length ? bestCos(smp.v, p.tpl) : { s: -1, t: null };
-      if (m.s >= 0.9) res.cards.push(m.t.c >= 0 ? m.t.c : null);
+      // une image mémorisée ne vaut que pour une carte quasi identique ; une carte seulement ressemblante est relue
+      if (m.s >= 0.975) res.cards.push(m.t.c >= 0 ? m.t.c : null);
       else if (smp.bright < 0.22) res.cards.push(null);
       else res.cards.push('?');
     }
@@ -2529,13 +2552,49 @@ function mountScreenReader(host, api) {
   function endTeach() { teach = null; teachBox.hidden = true; teachBox.innerHTML = ''; api.refresh(); }
   function learnCard(c, smp) {
     const p = P();
-    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.93);
+    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.975);
     const same = p.tpl.filter(t => t.c === c);
     if (same.length >= 6) p.tpl.splice(p.tpl.indexOf(same[0]), 1);
     p.tpl.push(Object.assign({ c }, quantVec(smp.v)));
     save();
   }
   // lit une carte inconnue directement : la valeur par le moteur de texte, la couleur par l'encre, le symbole par sa forme
+  // teinte moyenne de l'encre d'une carte (valeur et symbole ont la même couleur)
+  function cardTint(r) {
+    const W0 = 48, H0 = 68, c = mk(W0, H0), x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, W0, H0);
+    const d = x.getImageData(0, 0, W0, H0).data, white = new Uint8Array(W0 * H0);
+    for (let i = 0; i < W0 * H0; i++) { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2]; white[i] = Math.min(R, G, B) > 185 && Math.max(R, G, B) - Math.min(R, G, B) < 60 ? 1 : 0; }
+    const bb = bboxOf(white, W0, H0); if (!bb) return null;
+    let n = 0, sr = 0, sg = 0, sb = 0;
+    for (let y = bb[1]; y <= bb[3]; y++) for (let xx = bb[0]; xx <= bb[2]; xx++) {
+      const i = (y * W0 + xx) * 4, q = hsv(d[i], d[i + 1], d[i + 2]);
+      if (q[2] < 0.55 || q[1] > 0.35) { n++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
+    }
+    return n >= 6 ? [sr / n, sg / n, sb / n] : null;
+  }
+  function learnTint(si, t) {
+    if (!t) return;
+    const p = P(); p.tint = p.tint || {};
+    const o = p.tint[si], n = o ? Math.min(o[3], 19) : 0;
+    p.tint[si] = o ? [(o[0] * n + t[0]) / (n + 1), (o[1] * n + t[1]) / (n + 1), (o[2] * n + t[2]) / (n + 1), n + 1] : [t[0], t[1], t[2], 1];
+    save();
+  }
+  // le symbole que désigne la teinte, quand ce site donne des teintes différentes aux couleurs
+  function tintSuit(t, allowed) {
+    if (!allowed || allowed.length !== 2) return null;
+    const T = P().tint || {}, D = (u, v) => Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
+    const [a, b] = allowed;
+    // les deux teintes sont connues : elles ne servent que si ce site les distingue vraiment
+    if (T[a] && T[b]) {
+      if (D(T[a], T[b]) < 30) return null;
+      const da = D(t, T[a]), db = D(t, T[b]);
+      return da < db * 0.5 ? a : db < da * 0.5 ? b : null;
+    }
+    // une seule connue : seulement par élimination, quand la teinte est nettement différente
+    const known = T[a] ? a : T[b] ? b : null;
+    return known !== null && D(t, T[known]) >= 45 ? (known === a ? b : a) : null;
+  }
   async function autoCard(smp) {
     const info0 = {}, dbg = (why, v) => { if (window.__tfDebug) window.__tfDebug.push(Object.assign({ why }, info0)); return v; };
     const r = smp.r, H0 = 220, W0 = Math.max(40, Math.round(r.sw * H0 / r.sh));
@@ -2552,10 +2611,11 @@ function mountScreenReader(host, api) {
     let red = 0, blk = 0, blu = 0, grn = 0;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11, k = y * W + x;
-      if (R > 110 && R > G * 1.5 && R > B * 1.5) { inkR[k] = 1; red++; }
-      else if (B > 100 && B > R * 1.4 && B > G * 1.1) { inkBl[k] = 1; blu++; }
-      else if (G > 80 && G > R * 1.4 && G > B * 1.2) { inkG[k] = 1; grn++; }
-      else if (lum < 120) { inkB[k] = 1; blk++; }
+      const q = hsv(R, G, B);
+      if (q[1] > 0.35 && q[2] > 0.3) {
+        // encre colorée : rouge (rouge, orangé, rose), bleue (♦ des jeux 4 couleurs), verte (♣ des jeux 4 couleurs)
+        if (q[0] < 70 || q[0] >= 290) { inkR[k] = 1; red++; } else if (q[0] >= 190) { inkBl[k] = 1; blu++; } else { inkG[k] = 1; grn++; }
+      } else if (lum < 120) { inkB[k] = 1; blk++; }
     }
     if (red + blk + blu + grn < W * H * 0.01) return dbg('3', null);
     const col = [['r', red], ['k', blk], ['b', blu], ['g', grn]].sort((a, b) => b[1] - a[1])[0][0];
@@ -2603,11 +2663,20 @@ function mountScreenReader(host, api) {
       });
     }
     const v = maskVec(ink, W, ub, 20), allowed = col === 'r' ? [1, 2] : col === 'b' ? [2] : col === 'g' ? [3] : [0, 3], score = {};
+    const tint = cardTint(smp.r), byTint = tint ? tintSuit(tint, allowed) : null;
+    const done = si => { learnTint(si, tint); return RANK_OCR[rk.t] * 4 + si; };
+    if (byTint !== null) {
+      // la teinte apprise sur ce site désigne un symbole : on vérifie que la forme ne le contredit pas nettement
+      const sc = {}; suitRefs().forEach(ref => { sc[ref.si] = Math.max(sc[ref.si] || -1, vcorr(v, ref.v)); });
+      const other = allowed.filter(si => si !== byTint).reduce((m, si) => Math.max(m, sc[si] || -1), -1);
+      info0.tint = byTint + ' ' + (sc[byTint] || 0).toFixed(2) + ' vs ' + other.toFixed(2);
+      if ((sc[byTint] || -1) >= 0.45 && (sc[byTint] || -1) >= other - 0.15) return dbg('ok teinte', done(byTint));
+    }
     // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
     if (allowed.length === 1) {
       suitRefs().forEach(ref => { if (ref.si === allowed[0]) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
       info0.suit = allowed[0] + ' ' + (score[allowed[0]] || 0).toFixed(2);
-      return score[allowed[0]] >= 0.5 ? dbg('ok 4c', RANK_OCR[rk.t] * 4 + allowed[0]) : dbg('4c forme', null);
+      return score[allowed[0]] >= 0.5 ? dbg('ok 4c', done(allowed[0])) : dbg('4c forme', null);
     }
     suitRefs().forEach(ref => { if (allowed.indexOf(ref.si) >= 0) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
     const [a, b] = allowed.map(si => [si, score[si] || 0]).sort((x, y) => y[1] - x[1]);
@@ -2625,11 +2694,11 @@ function mountScreenReader(host, api) {
       const pointed = tip < 0.2 && !notch, round = notch || tip > 0.45;
       if (!pointed && !round) return dbg('forme douteuse', null);
       const pick = isRed ? (pointed ? 2 : 1) : (pointed ? 0 : 3);
-      return dbg('forme', RANK_OCR[rk.t] * 4 + pick);
+      return dbg('forme', done(pick));
     }
     info0.rank = rk.t; info0.suit = a.concat(b).map(x => typeof x === 'number' && x < 1 ? x.toFixed(2) : x).join(' ');
     if (a[1] < 0.6 || a[1] - b[1] < 0.05) return dbg('6', null);
-    return dbg('ok', RANK_OCR[rk.t] * 4 + a[0]);
+    return dbg('ok', done(a[0]));
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
   function startAuto(smp, key) {
@@ -2694,7 +2763,7 @@ function mountScreenReader(host, api) {
     const cardWaiting = todo.length > 0;
     if (!ocrBusy && !autoBusy && !cardWaiting && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (teach && teach.kind === 'card' && p.cards[teach.i]) {
-      const smp = sampleColor(p.cards[teach.i]), img = $('img', teachBox);
+      const smp = sampleCard(p.cards[teach.i]), img = $('img', teachBox);
       teach.smp = smp;
       if (img) img.src = crop(smp.r, 72, 100);
       if (!teach.manual && r.cards[teach.i] !== '?') endTeach();
@@ -2805,7 +2874,7 @@ function mountScreenReader(host, api) {
     const menu = b.closest('details'); if (menu) menu.open = false;
     if (s === 'start') start();
     else if (s === 'stop') stop();
-    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
+    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.tint = {}; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
     else if (s === 'none' && teach) { learnCard(-1, teach.smp); endTeach(); info(); }
     
     else if ((s === 'seatin' || s === 'seatout') && teach) {
@@ -2838,10 +2907,11 @@ function mountScreenReader(host, api) {
     learn(c) {
       if (!teach || teach.kind !== 'card') return;
       const z = P().cards[teach.i];
-      learnCard(c, z ? sampleColor(z) : teach.smp);
+      learnCard(c, z ? sampleCard(z) : teach.smp);
+      if (z) learnTint(c & 3, cardTint(px(z)));
       skip.delete('c' + teach.i); endTeach(); lastSig = ''; info();
     },
-    reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleColor(z) }); }
+    reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleCard(z) }); }
   };
 }
 
