@@ -1896,6 +1896,52 @@ function components(mask, W, H, rgba) {
   }
   return out;
 }
+// lecture directe d'une carte : symboles de référence ♠ ♥ ♦ ♣ dessinés dans plusieurs polices
+function bboxOf(m, W, H) {
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (m[y * W + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return x1 < 0 ? null : [x0, y0, x1, y1];
+}
+// couverture d'une boîte d'un masque, ramenée à N×N
+function maskVec(m, W, bb, N) {
+  const [x0, y0, x1, y1] = bb, w = x1 - x0 + 1, h = y1 - y0 + 1, v = new Float32Array(N * N);
+  for (let gy = 0; gy < N; gy++) for (let gx = 0; gx < N; gx++) {
+    const ya = y0 + Math.floor(gy * h / N), yb = Math.max(ya + 1, y0 + Math.floor((gy + 1) * h / N));
+    const xa = x0 + Math.floor(gx * w / N), xb = Math.max(xa + 1, x0 + Math.floor((gx + 1) * w / N));
+    let sm = 0, n = 0;
+    for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { sm += m[y * W + x]; n++; }
+    v[gy * N + gx] = sm / n;
+  }
+  return v;
+}
+// corrélation centrée : compare les détails des formes plutôt que leur surface commune
+function vcorr(a, b) {
+  let ma = 0, mb = 0;
+  for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
+  ma /= a.length; mb /= b.length;
+  let d = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { const x = a[i] - ma, y = b[i] - mb; d += x * y; na += x * x; nb += y * y; }
+  return d / (Math.sqrt(na * nb) || 1);
+}
+function vcos(a, b) { let d = 0, na = 0, nb = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } return d / (Math.sqrt(na * nb) || 1); }
+let _suitRefs = null;
+function suitRefs() {
+  if (_suitRefs) return _suitRefs;
+  const S = 96, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d', { willReadFrequently: true }), out = [];
+  ['serif', 'sans-serif', 'Georgia, serif', 'Arial, sans-serif', '"DejaVu Sans", sans-serif'].forEach(font => {
+    for (let si = 0; si < 4; si++) {
+      x.clearRect(0, 0, S, S); x.fillStyle = '#000'; x.font = '78px ' + font; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(SUIT_SYM[SUITS[si]], S / 2, S / 2 + 4);
+      const d = x.getImageData(0, 0, S, S).data, m = new Uint8Array(S * S);
+      for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 128 ? 1 : 0;
+      const bb = bboxOf(m, S, S);
+      if (bb) out.push({ si, v: maskVec(m, S, bb, 20) });
+    }
+  });
+  return (_suitRefs = out);
+}
+const RANK_OCR = { A: 12, K: 11, R: 11, Q: 10, D: 10, J: 9, V: 9, T: 8, 10: 8, 9: 7, 8: 6, 7: 5, 6: 4, 5: 3, 4: 2, 3: 1, 2: 0 };
 function posFromOffset(k, n) {
   if (n === 2) return k === 0 ? 'SB' : 'BB';
   return effPos(k >= 3 ? n - 1 - k + 3 : 2 - k);
@@ -1995,7 +2041,8 @@ function mountScreenReader(host, api) {
   const fcan = mk(8, 8), fctx = fcan.getContext('2d', { willReadFrequently: true });
   const big = mk(8, 8);
   let stream = null, clockWin = window, loop = null, calib = null, drag = null, teach = null;
-  let detectMsg = '';
+  let detectMsg = '', autoNote = '', autoBusy = false;
+  const autoFail = new Set();
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
   let dealt = new Set(), handKey = '', btnOwner = null, layout = null;
   const preset = () => P().auto || null;
@@ -2035,7 +2082,7 @@ function mountScreenReader(host, api) {
       if (!preset() && !p.seats.length) extra.push('place les sièges pour compter les adversaires');
       if (!preset() && !p.btn) extra.push('montre le bouton du donneur pour connaître ta position');
       if (ocrState === 'off') extra.unshift('la lecture des montants a besoin d\'Internet (moteur Tesseract), réessai dans 30 s');
-      msg.textContent = (preset() ? 'Table ' + preset().label + ' : zones placées automatiquement. ' : 'Lecture en cours. ') + nc + ' cartes apprises sur 52.' + (extra.length ? ' Astuce : ' + extra.join(', ') + '.' : '') + ' Touche une carte mal lue dans « Ta main » ou « Tableau » pour la corriger.';
+      msg.textContent = (preset() ? 'Table ' + preset().label + ' : zones placées automatiquement. ' : 'Lecture en cours. ') + nc + ' cartes apprises sur 52.' + (extra.length ? ' Astuce : ' + extra.join(', ') + '.' : '') + ' Touche une carte mal lue dans « Ta main » ou « Tableau » pour la corriger.' + autoNote;
     }
     zoneChips();
   }
@@ -2453,12 +2500,13 @@ function mountScreenReader(host, api) {
     const ci = res.cards.findIndex((c, i) => c === '?' && !skip.has('c' + i));
     if (ci >= 0) res.unk = { kind: 'card', i: ci, smp: smps[ci] };
     const back = preset() && preset().back;
-    if (back) { p.seats.forEach(z => res.seats.push(backFrac(z, back) > 0.12 ? 1 : 0)); return res; }
+    if (back) { p.seats.forEach(z => res.seats.push(backFrac(z, back) > 0.12 ? 1 : 0)); res.smps = smps; return res; }
     p.seats.forEach((z, i) => {
       const smp = sampleColor(z), list = p.seatIn.concat(p.seatOut[i] || []), m = bestCos(smp.v, list);
       if (m.s >= 0.88) res.seats.push(m.t.inn ? 1 : 0);
       else { res.seats.push('?'); if (!res.unk && !skip.has('s' + i)) res.unk = { kind: 'seat', i, smp }; }
     });
+    res.smps = smps;
     return res;
   }
   function crop(r, w, h) {
@@ -2480,10 +2528,107 @@ function mountScreenReader(host, api) {
   }
   function endTeach() { teach = null; teachBox.hidden = true; teachBox.innerHTML = ''; api.refresh(); }
   function learnCard(c, smp) {
-    const p = P(), same = p.tpl.filter(t => t.c === c);
+    const p = P();
+    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.93);
+    const same = p.tpl.filter(t => t.c === c);
     if (same.length >= 6) p.tpl.splice(p.tpl.indexOf(same[0]), 1);
     p.tpl.push(Object.assign({ c }, quantVec(smp.v)));
     save();
+  }
+  // lit une carte inconnue directement : la valeur par le moteur de texte, la couleur par l'encre, le symbole par sa forme
+  async function autoCard(smp) {
+    const info0 = {}, dbg = (why, v) => { if (window.__tfDebug) window.__tfDebug.push(Object.assign({ why }, info0)); return v; };
+    const r = smp.r, H0 = 220, W0 = Math.max(40, Math.round(r.sw * H0 / r.sh));
+    const cv = mk(W0, H0), cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, W0, H0);
+    const d = cx.getImageData(0, 0, W0, H0).data, white = new Uint8Array(W0 * H0);
+    for (let i = 0; i < W0 * H0; i++) { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2], mx = Math.max(R, G, B), mn = Math.min(R, G, B); white[i] = mn > 185 && mx - mn < 60 ? 1 : 0; }
+    const bb = bboxOf(white, W0, H0);
+    if (!bb) return dbg('1', null);
+    const W = bb[2] - bb[0] + 1, H = bb[3] - bb[1] + 1;
+    if (W < 16 || H < 16) return dbg('2', null);
+    const inkR = new Uint8Array(W * H), inkB = new Uint8Array(W * H);
+    let red = 0, blk = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11;
+      if (R > 110 && R > G * 1.5 && R > B * 1.5) { inkR[y * W + x] = 1; red++; }
+      else if (lum < 120 && !(G > R + 20 && G > B + 10)) { inkB[y * W + x] = 1; blk++; }
+    }
+    if (red + blk < W * H * 0.01) return dbg('3', null);
+    const isRed = red > blk * 1.2, ink = isRed ? inkR : inkB;
+    // image pour le moteur de texte : encre noire sur fond blanc
+    const P0 = 24, oc = mk(W + P0 * 2, H + P0 * 2), ox = oc.getContext('2d'), im = ox.createImageData(oc.width, oc.height);
+    im.data.fill(255);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (inkR[y * W + x] || inkB[y * W + x]) { const j = ((y + P0) * oc.width + x + P0) * 4; im.data[j] = im.data[j + 1] = im.data[j + 2] = 0; }
+    ox.putImageData(im, 0, 0);
+    const w = await ocrWorker();
+    let words = [];
+    try {
+      // bloc de texte d'abord (lit bien un gros chiffre seul), puis texte épars en secours
+      for (const psm of ['6', '11']) {
+        await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: 'A23456789JQKTVDR10' });
+        const res = await w.recognize(oc, {}, { blocks: true, text: true });
+        words = res.data.words || [];
+        if (!words.length) (res.data.blocks || []).forEach(bk => (bk.paragraphs || []).forEach(pa => (pa.lines || []).forEach(li => (li.words || []).forEach(x => words.push(x)))));
+        if (words.some(x => String(x.text || '').toUpperCase().replace(/[^A-Z0-9]/g, '') in RANK_OCR && x.confidence >= 35)) break;
+      }
+    } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
+    const toks = words.map(x => ({ t: String(x.text || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), x0: x.bbox.x0 - P0, y0: x.bbox.y0 - P0, x1: x.bbox.x1 - P0, y1: x.bbox.y1 - P0, conf: x.confidence }))
+      .filter(t => t.t).sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+    // « 1 » et « 0 » côte à côte : un 10
+    toks.forEach((t, i) => { const n = toks[i + 1]; if (t.t === '1' && n && n.t === '0' && Math.abs(n.y0 - t.y0) < (t.y1 - t.y0) * 0.5) { t.t = '10'; t.x1 = n.x1; n.t = ''; } });
+    const rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => (b.y1 - b.y0) * b.conf - (a.y1 - a.y0) * a.conf)[0];
+    info0.toks = toks.map(t => t.t + ':' + Math.round(t.conf)).join(' ');
+    if (!rk) return dbg('4', null);
+    // symbole : la tache d'encre la plus proche sous la valeur
+    const rcx = (rk.x0 + rk.x1) / 2, rcy = (rk.y0 + rk.y1) / 2, rh = rk.y1 - rk.y0;
+    const allComps = components(ink, W, H).filter(c => c.n >= 6 && !(c.x1 >= rk.x0 - 2 && c.x0 <= rk.x1 + 2 && c.y1 >= rk.y0 - 2 && c.y0 <= rk.y1 + 2));
+    const comps = allComps.filter(c => c.n >= 20 && c.y1 - c.y0 >= rh * 0.25);
+    const below = comps.filter(c => (c.y0 + c.y1) / 2 > rcy);
+    const pool = below.length ? below : comps;
+    const sc = pool.sort((a, b) => Math.hypot((a.x0 + a.x1) / 2 - rcx, a.y0 - rk.y1) - Math.hypot((b.x0 + b.x1) / 2 - rcx, b.y0 - rk.y1))[0];
+    if (!sc) return dbg('5', null);
+    // un symbole peut être coupé en morceaux (la tige d'un pique, d'un trèfle) : on regroupe les morceaux voisins
+    const ub = [sc.x0, sc.y0, sc.x1, sc.y1], used = new Set([sc]), gap = Math.max(2, rh * 0.15);
+    for (let grew = true; grew;) {
+      grew = false;
+      allComps.forEach(c => {
+        if (used.has(c) || c.x0 > ub[2] + gap || c.x1 < ub[0] - gap || c.y0 > ub[3] + gap || c.y1 < ub[1] - gap) return;
+        used.add(c); ub[0] = Math.min(ub[0], c.x0); ub[1] = Math.min(ub[1], c.y0); ub[2] = Math.max(ub[2], c.x1); ub[3] = Math.max(ub[3], c.y1); grew = true;
+      });
+    }
+    const v = maskVec(ink, W, ub, 20), allowed = isRed ? [1, 2] : [0, 3], score = {};
+    suitRefs().forEach(ref => { if (allowed.indexOf(ref.si) >= 0) score[ref.si] = Math.max(score[ref.si] || -1, vcorr(v, ref.v)); });
+    const [a, b] = allowed.map(si => [si, score[si] || 0]).sort((x, y) => y[1] - x[1]);
+    // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥)
+    if (a[1] >= 0.6 && a[1] - b[1] < 0.05) {
+      const row = f => {
+        const y = Math.round(ub[1] + (ub[3] - ub[1]) * f);
+        let x0 = -1, x1 = -1, runs = 0, prev = 0;
+        for (let x = ub[0]; x <= ub[2]; x++) { const on = ink[y * W + x]; if (on && !prev) runs++; if (on) { if (x0 < 0) x0 = x; x1 = x; } prev = on; }
+        return { w: x1 < 0 ? 0 : (x1 - x0 + 1) / (ub[2] - ub[0] + 1), runs };
+      };
+      const t1 = row(0.08), t2 = row(0.14), tip = (t1.w + t2.w) / 2, notch = t1.runs >= 2 || t2.runs >= 2;
+      info0.tip = tip.toFixed(2) + (notch ? ' creux' : '');
+      // on ne tranche que si la forme est franche ; sinon mieux vaut demander que se tromper
+      const pointed = tip < 0.2 && !notch, round = notch || tip > 0.45;
+      if (!pointed && !round) return dbg('forme douteuse', null);
+      const pick = isRed ? (pointed ? 2 : 1) : (pointed ? 0 : 3);
+      return dbg('forme', RANK_OCR[rk.t] * 4 + pick);
+    }
+    info0.rank = rk.t; info0.suit = a.concat(b).map(x => typeof x === 'number' && x < 1 ? x.toFixed(2) : x).join(' ');
+    if (a[1] < 0.6 || a[1] - b[1] < 0.05) return dbg('6', null);
+    return dbg('ok', RANK_OCR[rk.t] * 4 + a[0]);
+  }
+  const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
+  function startAuto(smp, key) {
+    autoBusy = true; ocrBusy = true;
+    autoCard(smp).then(c => {
+      if (c == null) { autoFail.add(key); return; }
+      learnCard(c, smp);
+      autoNote = ' Dernière carte lue toute seule : ' + cardLabel(c) + '.';
+      lastSig = ''; info();
+    }).catch(() => { autoFail.add(key); }).finally(() => { autoBusy = false; ocrBusy = false; });
   }
   function drawOverlay(W, H) {
     const p = P(), z0 = { cards: p.cards.slice(), seats: p.seats.slice() };
@@ -2531,14 +2676,23 @@ function mountScreenReader(host, api) {
     r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) seen.btnAt = findButton();
     seen.cards = r.cards; seen.seats = r.seats;
-    if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
+    // cartes inconnues : lecture directe d'abord, une à une, même pendant qu'une question est ouverte
+    const unk = r.cards.map((c, i) => (c === '?' ? i : -1)).filter(i => i >= 0 && r.smps[i]);
+    const todo = unk.filter(i => !(teach && teach.kind === 'card' && teach.i === i) && !autoFail.has(autoKey(r.smps[i])));
+    if (todo.length && !autoBusy && !ocrBusy) startAuto(r.smps[todo[0]], autoKey(r.smps[todo[0]]));
+    const cardWaiting = todo.length > 0;
+    if (!ocrBusy && !autoBusy && !cardWaiting && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (teach && teach.kind === 'card' && p.cards[teach.i]) {
       const smp = sampleColor(p.cards[teach.i]), img = $('img', teachBox);
       teach.smp = smp;
       if (img) img.src = crop(smp.r, 72, 100);
       if (!teach.manual && r.cards[teach.i] !== '?') endTeach();
     }
-    if (!teach && r.unk) askTeach(r.unk);
+    if (!teach) {
+      const failed = unk.find(i => !skip.has('c' + i) && autoFail.has(autoKey(r.smps[i])));
+      if (failed !== undefined) askTeach({ kind: 'card', i: failed, smp: r.smps[failed] });
+      else if (r.unk && r.unk.kind !== 'card') askTeach(r.unk);
+    }
     const pm = preset() && preset().kind === 'pm';
     const posInfo = pm ? { pos: presetPos(seen.btnAt) } : positionOf(seen.btnAt);
     const out = {
