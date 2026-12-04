@@ -10,6 +10,10 @@ const CASES = {
   // 9 joueurs, valeur et petit symbole côte à côte, police à empattements, face crème ; le bouton est 3 places avant toi (UTG)
   neuf_serif: { felt: '#173a5e', shape: 'oval', lang: 'en', unit: 'chips', style: 'inline', backs: '#4b4b4b', dealer: 'D', seats: 8, btn: 5, font: 'serif', face: '#f4efe1', want: ['UTG', 'Bouton'] },
   // fond très sombre, tapis violet, cartes gris clair, 6 joueurs ; tu es la grosse blinde
+  // table chargée : tapis et mises de chaque joueur écrits autour des sièges
+  chargee: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', busy: true, want: ['Hijack', 'Bouton'] },
+  // petite fenêtre : tout est réduit à 60 % (cartes d'environ 38 x 55 pixels)
+  petite: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', scale: 0.6, want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -28,7 +32,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
     window.__tfDebug = [];
     window.__t = { hero: ['Js', '9h'], board: [], pot: 120, call: 40, stack: 1460, bb: 20, btn: 1, backs: [1, 1, 1, 1] };
     navigator.mediaDevices.getDisplayMedia = async () => {
-      const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
+      const SC = C.scale || 1, c = document.createElement('canvas'); c.width = Math.round(1280 * SC); c.height = Math.round(800 * SC);
       c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c);
       const x = c.getContext('2d');
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
@@ -58,6 +62,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       window.__t.btn = C.btn != null ? C.btn : 1; window.__t.backs = SEATS.map(() => 1); window.__t.heroBtn = BTNS.length - 1;
       setInterval(() => {
         const t = window.__t;
+        x.setTransform(SC, 0, 0, SC, 0, 0);
         x.fillStyle = C.bg || '#121418'; x.fillRect(0, 0, 1280, 800);
         x.fillStyle = C.felt; x.beginPath();
         if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
@@ -65,7 +70,16 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
         if (C.unit !== 'bb') x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + (t.bb / 2) + '/' + t.bb, 40, 40);
         x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + amt(t.pot), 580, 470);
-        SEATS.forEach(([sx, sy], i) => { if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); } x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText('Bot ' + (i + 1), sx + 8, sy - 8); });
+        SEATS.forEach(([sx, sy], i) => {
+          if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); }
+          x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText('Bot ' + (i + 1), sx + 8, sy - 8);
+          if (C.busy) {
+            // tapis sous le siège, mise devant lui (vers le centre) avec un jeton
+            x.fillStyle = '#20242c'; x.fillRect(sx - 6, sy + 50, 82, 22); x.fillStyle = '#f0d070'; x.font = 'bold 15px sans-serif'; x.fillText(String(1180 + 135 * i).replace(/\B(?=(\d{3})+$)/g, ' '), sx + 8, sy + 66);
+            const bx = sx + 34 + (640 - sx - 34) * 0.28, by = sy + 23 + (380 - sy - 23) * 0.35;
+            x.fillStyle = '#e8c33a'; x.beginPath(); x.arc(bx - 14, by - 5, 7, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = '14px sans-serif'; x.fillText(String(20 * (i + 1)), bx - 4, by);
+          }
+        });
         const [bx, by] = BTNS[t.btn]; x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5);
         t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
         card(t.hero[0], 572, 555); card(t.hero[1], 644, 555);

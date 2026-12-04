@@ -2543,7 +2543,18 @@ function mountScreenReader(host, api) {
       }
       // 5) bouton du donneur : un « D » seul sur le tapis
       let btn = null;
-      const dW = toks.find(x => x.t === 'D' && x.cy > f.top && x.cy < f.bottom + fh * 0.05);
+      // le « D » doit être seul (pas la lettre d'un nom mal lue, comme le B de « Bot ») et posé sur un jeton clair
+      const isolated = x => !toks.some(o => o !== x && Math.abs(o.cy - x.cy) < x.h * 0.7 && Math.max(o.x0 - x.x1, x.x0 - o.x1) < x.h * 1.2);
+      const onDisc = x => {
+        const side = Math.max(x.x1 - x.x0, x.h) * 1.8, bx = (x.x0 + x.x1) / 2 - side / 2, by = x.cy - side / 2, N = 24;
+        fcan.width = N; fcan.height = N; fctx.drawImage(video, bx, by, side, side, 0, 0, N, N);
+        const dd = fctx.getImageData(0, 0, N, N).data;
+        let n = 0;
+        for (let i = 0; i < N * N; i++) { const q = hsv(dd[i * 4], dd[i * 4 + 1], dd[i * 4 + 2]); if (q[2] > 0.7 && (q[1] < 0.3 || (q[0] >= 35 && q[0] <= 65))) n++; }
+        return n / (N * N) >= 0.3;
+      };
+      const dW = toks.find(x => x.t === 'D' && x.cy > f.top && x.cy < f.bottom + fh * 0.05 && isolated(x) && onDisc(x));
+      if (window.__tfDebug) window.__tfDebug.push({ why: 'btn', d: toks.filter(x => x.t === 'D').map(x => [Math.round(x.x0), Math.round(x.y0), Math.round(x.h), isolated(x), onDisc(x)]), ok: !!dW });
       if (dW) {
         const side = Math.max(dW.x1 - dW.x0, dW.h) * 1.8, bx = (dW.x0 + dW.x1) / 2 - side / 2, by = dW.cy - side / 2;
         const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
@@ -2553,6 +2564,7 @@ function mountScreenReader(host, api) {
         // pas de « D » lisible : on cherche le jeton par sa forme, en évitant les cartes et les sièges
         const avoid = [heroBox].concat(board ? board.map(b => [b[0], b[1], b[0] + b[2], b[1] + b[3]]) : [], seats.map(sg => [sg.x0, sg.y0, sg.x1, sg.y1]));
         const ds = findDealerShape(f, cardH, avoid);
+        if (window.__tfDebug) window.__tfDebug.push({ why: 'btn-forme', ds: ds && [ds.x, ds.y, ds.w, ds.h].map(Math.round) });
         if (ds) {
           const pad = ds.w * 0.15, bx = ds.x - pad, by = ds.y - pad, side = Math.max(ds.w, ds.h) + pad * 2;
           const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
@@ -2728,7 +2740,9 @@ function mountScreenReader(host, api) {
     const p = P(), b = p.btn; if (!b) return null;
     const A = b.area || [0, 0, 1, 1];
     const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
-    const { F, FW, FH } = g, T = b.t, tw = b.tw, th = b.th, n = tw * th;
+    const { F, FW, FH } = g, tw = b.tw, th = b.th, n = tw * th;
+    // modèle recentré exactement (les arrondis laissaient une moyenne non nulle, qui gonflait le score sur les zones claires)
+    const tm = b.t.reduce((a, v) => a + v, 0) / n, T = Float32Array.from(b.t, v => v - tm);
     // les faces de cartes (blanches avec une lettre) ressemblent au bouton : on les exclut
     // (zones Poker Master : seulement le coin de la carte, d'où une marge large ; ailleurs, la carte entière)
     const pmZones = preset() && preset().kind === 'pm';
@@ -3122,6 +3136,8 @@ function mountScreenReader(host, api) {
       const [a, b] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
       info0['sc' + (isNearest ? 'N' : 'L')] = a[0] + ':' + a[1].toFixed(2) + ' ' + b[0] + ':' + b[1].toFixed(2) + ' h' + Math.round((ub[3] - ub[1] + 1) * r.sh / H0);
       if (trunc) return a[1] >= 0.65 && a[1] - b[1] >= 0.1 ? { si: a[0], why: 'ok coupé' } : { si: null, why: 'symbole coupé' };
+      // symbole minuscule (moins de 8 pixels de haut à l'écran) : forme trop floue, il faut un écart très net
+      if (srcH < 8) return a[1] >= 0.7 && a[1] - b[1] >= 0.12 ? { si: a[0], why: 'ok minuscule', v } : { si: null, why: 'symbole minuscule' };
       if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', m: a[1] - b[1], v };
       if (a[1] < 0.6) return { si: null, why: 'forme faible' };
       // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
@@ -3207,7 +3223,11 @@ function mountScreenReader(host, api) {
     const heroKey = r.cards.slice(0, 2).join();
     if (heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
     r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
-    if (p.btn && (tick % 8 === 0 || !seen.btnAt)) seen.btnAt = findButton();
+    if (p.btn && (tick % 8 === 0 || !seen.btnAt)) {
+      const nb = findButton();
+      if (window.__tfDebug && String(nb) !== String(seen.btnAt)) window.__tfDebug.push({ why: 'btnAt', at: nb && nb.map(v => +v.toFixed(3)), seats: P().seats.map(z => center(z).map(v => +v.toFixed(3))) });
+      seen.btnAt = nb;
+    }
     seen.cards = r.cards; seen.seats = r.seats;
     // cartes inconnues : lecture directe d'abord, une à une, même pendant qu'une question est ouverte
     const unk = r.cards.map((c, i) => (c === '?' ? i : -1)).filter(i => i >= 0 && r.smps[i]);
