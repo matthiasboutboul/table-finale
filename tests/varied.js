@@ -42,6 +42,13 @@ const CASES = {
   trois: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', seats: 2, btn: 1, want: ['SB', 'Bouton'] },
   // tête-à-tête : le bouton est en face (tu es grosse blinde), puis devant toi (tu es petite blinde et bouton)
   tete_a_tete: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', seats: 1, btn: 0, want: ['BB', 'SB'] },
+  // écran haute définition (Retina) : la capture est deux fois plus grande (2560 x 1600)
+  retina: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', scale: 2, want: ['Hijack', 'Bouton'] },
+  // boutons du donneur d'autres styles : jeton doré, jeton rouge à D blanc, jeton marqué « DEALER »
+  bouton_dore: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', dealerStyle: 'gold', want: ['Hijack', 'Bouton'] },
+  bouton_rouge: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#5a5a5a', dealer: 'D', dealerStyle: 'red', want: ['Hijack', 'Bouton'] },
+  bouton_rouge_plein: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#2a4fd0', dealer: 'D', dealerStyle: 'red2', want: ['Hijack', 'Bouton'] },
+  bouton_dealer: { felt: '#22603a', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', dealerStyle: 'word', want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -131,7 +138,12 @@ const C = CASES[process.argv[2] || 'vert_fr'];
             x.fillStyle = '#e8c33a'; x.beginPath(); x.arc(bx - 14, by - 5, 7, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = '14px sans-serif'; x.fillText(String(20 * (i + 1)), bx - 4, by);
           }
         });
-        const [bx, by] = BTNS[t.btn]; x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5);
+        const [bx, by] = BTNS[t.btn];
+        if (C.dealerStyle === 'gold') { const g = x.createRadialGradient(bx - 4, by - 4, 2, bx, by, 14); g.addColorStop(0, '#ffe680'); g.addColorStop(1, '#c99a1a'); x.fillStyle = g; x.beginPath(); x.arc(bx, by, 14, 0, 7); x.fill(); x.strokeStyle = '#7a5a00'; x.lineWidth = 2; x.stroke(); x.lineWidth = 1; x.fillStyle = '#3a2a00'; x.font = 'bold 16px sans-serif'; x.fillText('D', bx - 5, by + 6); }
+        else if (C.dealerStyle === 'red') { x.fillStyle = '#d0202a'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(bx, by, 11, 0, 7); x.stroke(); x.lineWidth = 1; x.fillStyle = '#fff'; x.font = 'bold 14px sans-serif'; x.fillText('D', bx - 5, by + 5); }
+        else if (C.dealerStyle === 'red2') { x.fillStyle = '#c8202a'; x.beginPath(); x.arc(bx, by, 14, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = 'bold 16px sans-serif'; x.fillText('D', bx - 5, by + 6); }
+        else if (C.dealerStyle === 'word') { x.fillStyle = '#f4f4f4'; x.beginPath(); x.arc(bx, by, 16, 0, 7); x.fill(); x.fillStyle = '#111'; x.font = 'bold 8px sans-serif'; x.fillText('DEALER', bx - 15, by + 3); }
+        else { x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5); }
         t.board.forEach((s, i) => { card(s, 460 + 74 * i, 330); if (t.dim && t.dim.includes(i)) { x.fillStyle = 'rgba(0,0,0,0.5)'; x.beginPath(); x.roundRect(460 + 74 * i, 330, 64, 92, 6); x.fill(); } });
         if (!t.hero) { /* couché : plus de cartes devant toi */ }
         else if (C.heroScale) { const hs = C.heroScale; [0, 1].forEach(i => { x.save(); x.translate(640 - 64 * hs - 4 + i * (64 * hs + 8), 650 - 92 * hs); x.scale(hs, hs); card(t.hero[i], 0, 0); x.restore(); }); }

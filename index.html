@@ -2359,22 +2359,79 @@ function mountScreenReader(host, api) {
   function findDealerShape(f, cardH, avoid) {
     const vw = video.videoWidth, vh = video.videoHeight, W = 800, H = Math.max(1, Math.round(vh * W / vw)), sc = vw / W, fh = f.bottom - f.top;
     fcan.width = W; fcan.height = H; fctx.drawImage(video, 0, 0, W, H);
-    const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
-    for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = q[2] > 0.75 && (q[1] < 0.3 || (q[0] >= 35 && q[0] <= 65)) ? 1 : 0; }
+    const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H), Q = new Array(W * H);
+    for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); Q[i] = q; m[i] = q[2] > 0.75 && (q[1] < 0.3 || (q[0] >= 35 && q[0] <= 65)) ? 1 : 0; }
+    // un jeton est rond : son pourtour (vers 80 % et 92 % du rayon) est presque entièrement de sa couleur (pas une lettre comme le P de « Pot »)
+    const round = (c, on, solid) => {
+      const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2, ry = (c.y1 - c.y0 + 1) / 2;
+      return (solid ? Math.min : Math.max).apply(null, (solid ? [0.65, 0.8] : [0.8, 0.92]).map(f => {
+        let n = 0;
+        for (let k = 0; k < 24; k++) { const a = k * Math.PI / 12, x = Math.round(cx + Math.cos(a) * rx * f), y = Math.round(cy + Math.sin(a) * ry * f); if (x >= 0 && y >= 0 && x < W && y < H && on(y * W + x)) n++; }
+        return n / 24;
+      })) >= (solid ? 0.85 : 0.8);
+    };
+    // un jeton est posé seul : juste autour (125 % du rayon), presque rien de sa couleur (pas un mot au milieu d'une ligne de texte)
+    const alone = (c, on) => {
+      const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2, ry = (c.y1 - c.y0 + 1) / 2;
+      let n = 0, t = 0;
+      for (let k = 0; k < 32; k++) { const a = k * Math.PI / 16, x = Math.round(cx + Math.cos(a) * (rx * 1.25 + 1)), y = Math.round(cy + Math.sin(a) * (ry * 1.25 + 1)); if (x < 0 || y < 0 || x >= W || y >= H) continue; t++; if (on(y * W + x)) n++; }
+      return t >= 24 && n / t <= 0.2;
+    };
     let best = null;
-    components(m, W, H).forEach(c => {
+    // fermeture : bouche les traits fins qui coupent un jeton en deux (un mot écrit en travers, comme « DEALER »)
+    const close = (src, r) => {
+      const a = new Uint8Array(W * H), b = new Uint8Array(W * H);
+      const pass = (from, to, dx, dy, mx) => { for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = mx ? 0 : 1; for (let k = -r; k <= r; k++) { const xx = x + k * dx, yy = y + k * dy; const s0 = xx < 0 || yy < 0 || xx >= W || yy >= H ? (mx ? 0 : 1) : from[yy * W + xx]; if (mx ? s0 : !s0) { v = mx ? 1 : 0; break; } } to[y * W + x] = v; } };
+      pass(src, a, 1, 0, true); pass(a, b, 0, 1, true); pass(b, a, 1, 0, false); pass(a, b, 0, 1, false);
+      return b;
+    };
+    for (const mm of [m, null]) {
+      if (best) break;
+      const mk2 = mm || close(m, 2);
+    components(mk2, W, H).forEach(c => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
       if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
       if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
       if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
       const fill = c.n * sc * sc / (w * h);
       if (fill < 0.45 || fill > 0.88) return;
-      // une lettre sombre au centre du disque
+      // second essai (traits bouchés) : il faut un vrai disque plein et isolé
+      if (!mm && (fill < 0.66 || !alone(c, i => m[i]))) return;
+      // une lettre sombre au centre du disque (nettement plus sombre que le jeton lui-même, même en dégradé)
+      const lum = i => d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+      let ls = 0, ln = 0; for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (m[y * W + x]) { ls += lum(y * W + x); ln++; }
+      const dth = (ln ? ls / ln : 230) * 0.7;
       let dark = 0, tot = 0;
-      for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; const i = (y * W + x) * 4; if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 < 110) dark++; }
+      for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; if (lum(y * W + x) < dth) dark++; }
       const dr = tot ? dark / tot : 0;
       if (dr < 0.06 || dr > 0.6) return;
+      if (!round(c, i => mk2[i])) return;
       const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
+      if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
+    });
+    }
+    if (best) return best;
+    // jeton de couleur (rouge, bleu…) avec une lettre claire au centre
+    const felt = (() => { const i = Math.round((f.top + f.bottom) / 2 / sc) * W + Math.round((f.left + f.right) / 2 / sc); return Q[i] || [0, 0, 0]; })();
+    const hd = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+    const m2 = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) { const q = Q[i]; m2[i] = q[1] > 0.45 && q[2] > 0.35 && (hd(q[0], felt[0]) > 25 || felt[1] < 0.2) ? 1 : 0; }
+    components(m2, W, H).forEach(c => {
+      const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
+      if (h < cardH * 0.18 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.2) return;
+      if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
+      if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
+      // teinte du jeton : celle de ses pixels, qui doit être uniforme sur le pourtour
+      let hs = 0, hc = 0; for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (m2[y * W + x]) { hs += Math.cos(Q[y * W + x][0] * Math.PI / 180); hc += Math.sin(Q[y * W + x][0] * Math.PI / 180); }
+      const hue = (Math.atan2(hc, hs) * 180 / Math.PI + 360) % 360;
+      const onH = i => m2[i] && hd(Q[i][0], hue) < 20;
+      // plein jusqu'aux deux tiers du rayon : un jeton de mise n'est souvent qu'un anneau coloré autour d'un nombre
+      if (!round(c, onH, true) || !alone(c, onH)) return;
+      let light = 0, tot = 0;
+      for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; const q = Q[y * W + x]; if (q[2] > 0.8 && q[1] < 0.3) light++; }
+      const lr = tot ? light / tot : 0;
+      if (lr < 0.08 || lr > 0.5) return;
+      const score = -Math.abs(lr - 0.25);
       if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
     });
     return best;
