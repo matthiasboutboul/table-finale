@@ -2575,10 +2575,14 @@ function mountScreenReader(host, api) {
     const seatsPx = P().seats.map(z => [z[0] * vw, z[1] * vh, z[2] * vw, z[3] * vh]);
     const onSeat = h => { const c = ctr(h); return seatsPx.some(z => c[0] > z[0] - z[2] * 0.6 && c[0] < z[0] + z[2] * 1.6 && c[1] > z[1] - z[3] * 0.6 && c[1] < z[1] + z[3] * 1.6); };
     const strips = whiteCards(f).filter(c => c.cy > below && c.ar > 1.8 && c.ar <= 8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
-    const cands = heroCands(rest, strips).filter(h => !onSeat(h));
-    if (!cands.length) { heroSeen = null; return false; }
     // la paire la plus proche de l'endroit habituel de tes cartes (au début : en bas, au centre)
     const cur = a.cards[0] && a.cards[1] ? [a.cards[0], a.cards[1]].map(z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k]) : null;
+    // des cartes bien plus petites que les tiennes (celles qu'un adversaire montre en petit à côté de sa place,
+    // un historique de main) ne sont pas les tiennes ; sans zone encore, on compare aux cartes du tableau
+    const refH = cur ? Math.max(cur[0][3], cur[1][3]) : boardBoxes.length ? boardBoxes[0][3] - boardBoxes[0][1] : 0;
+    const sized = h => !refH || (Math.max(h[0][3], h[1][3]) >= refH * (cur ? 0.7 : 0.6) && Math.max(h[0][3], h[1][3]) <= refH * 2);
+    const cands = heroCands(rest, strips).filter(h => !onSeat(h) && sized(h));
+    if (!cands.length) { heroSeen = null; return false; }
     const ref = cur ? [(cur[0][0] + cur[1][0] + cur[1][2]) / 2, cur[0][1] + cur[0][3] / 2] : [L.cx, L.bottom];
     const best = cands.slice().sort((x, y) => Math.hypot(ctr(x)[0] - ref[0], ctr(x)[1] - ref[1]) - Math.hypot(ctr(y)[0] - ref[0], ctr(y)[1] - ref[1]))[0];
     if (cur) {
@@ -2592,6 +2596,47 @@ function mountScreenReader(host, api) {
     a.cards[0] = toU(L, best[0][0], best[0][1], best[0][2], best[0][3]);
     a.cards[1] = toU(L, best[1][0], best[1][1], best[1][2], best[1][3]);
     save();
+    return true;
+  }
+  // un joueur arrivé après la détection (absent, ou siège vide à ce moment-là) : ses dos de cartes apparaissent à une
+  // place que l'outil ne connaît pas, et sans elle la position est fausse d'un cran. Vus deux fois de suite au même
+  // endroit, de la couleur et de la taille des autres places, hors de tes cartes et du tableau : la place est ajoutée.
+  let seatSeen = null;
+  function scanSeats(L) {
+    const a = preset(); if (!a || a.kind === 'pm' || !a.back || !a.seats || !a.seats.length || !video.videoWidth) return false;
+    const vw = video.videoWidth, vh = video.videoHeight, W2 = 640, H2 = Math.max(1, Math.round(vh * W2 / vw)), sc2 = vw / W2;
+    fcan.width = W2; fcan.height = H2; fctx.drawImage(video, 0, 0, W2, H2);
+    const d = fctx.getImageData(0, 0, W2, H2).data, m = new Uint8Array(W2 * H2), col = a.back, felt = a.felt;
+    const tol = felt ? Math.min(70, Math.hypot(col[0] - felt[0], col[1] - felt[1], col[2] - felt[2]) * 0.5) : 70;
+    for (let i = 0; i < W2 * H2; i++) m[i] = Math.hypot(d[i * 4] - col[0], d[i * 4 + 1] - col[1], d[i * 4 + 2] - col[2]) < tol ? 1 : 0;
+    const toPx = z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k];
+    const seatsPx = a.seats.map(toPx), med = arr => arr.slice().sort((p, q) => p - q)[arr.length >> 1];
+    // taille habituelle des dos de cartes d'une place (la zone d'une place les déborde de 20 %)
+    const sw = med(seatsPx.map(z => z[2] / 1.2)), sh = med(seatsPx.map(z => z[3] / 1.2));
+    const grow = (q, f) => [q[0] - q[2] * f, q[1] - q[3] * f, q[0] + q[2] * (1 + f), q[1] + q[3] * (1 + f)];
+    const avoid = seatsPx.map(z => grow(z, 0.25)).concat(a.cards.filter(Boolean).map(z => grow(toPx(z), 0.2)));
+    const blobs = components(m, W2, H2).map(c => ({ x0: c.x0 * sc2, y0: c.y0 * sc2, x1: (c.x1 + 1) * sc2, y1: (c.y1 + 1) * sc2, n: c.n * sc2 * sc2 }))
+      .filter(c => {
+        const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
+        return h > sh * 0.6 && h < sh * 1.5 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > L.left && cx < L.right && cy > L.top && cy < L.bottom && !avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3]);
+      })
+      .sort((p, q) => p.x0 - q.x0);
+    // regroupés en places comme à la détection, puis comparés aux autres places
+    const groups = [];
+    blobs.forEach(c => {
+      const g = groups.find(sg => Math.abs((sg.y0 + sg.y1) / 2 - (c.y0 + c.y1) / 2) < sh * 0.4 && c.x0 - sg.x1 < (c.x1 - c.x0) * 0.6);
+      if (g) { g.x0 = Math.min(g.x0, c.x0); g.x1 = Math.max(g.x1, c.x1); g.y0 = Math.min(g.y0, c.y0); g.y1 = Math.max(g.y1, c.y1); }
+      else groups.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1 });
+    });
+    const fresh = groups.filter(g => Math.abs((g.x1 - g.x0) - sw) < sw * 0.35 && Math.abs((g.y1 - g.y0) - sh) < sh * 0.3);
+    if (!fresh.length) { seatSeen = null; return false; }
+    const g = fresh[0], key = [g.x0, g.y0, g.x1, g.y1].map(v => Math.round(v / (sh * 0.25))).join(',');
+    if (seatSeen !== key) { seatSeen = key; return false; }
+    seatSeen = null;
+    const w = g.x1 - g.x0, h = g.y1 - g.y0;
+    a.seats.push(toU(L, g.x0 - w * 0.1, g.y0 - h * 0.1, w * 1.2, h * 1.2));
+    save();
+    if (window.__tfDebug) window.__tfDebug.push({ why: 'place ajoutée', at: [g.x0, g.y0, w, h].map(Math.round) });
     return true;
   }
   // détection complète d'une table inconnue, une seule fois, puis enregistrée par rapport au tapis
@@ -3750,6 +3795,7 @@ function mountScreenReader(host, api) {
       if (trackHero(L)) { lastSig = ''; detectMsg = ''; autoNote = ' Tes cartes ont été repérées à un nouvel endroit : zones 1 et 2 recalées.'; layout = null; info(); return; }
       const a = preset();
       if (a.kind !== 'pm' && a.cards[0] && !a.cards[2] && detectBoard(L)) { detectMsg = 'Tableau repéré : les cartes du flop, du turn et de la river seront lues à cet endroit.'; info(); }
+      if (a.kind !== 'pm' && tick % 20 === 11 && scanSeats(L)) { lastSig = ''; detectMsg = 'Un joueur de plus à la table : sa place est ajoutée.'; layout = null; info(); return; }
     }
     if (!p.cards[0] || !p.cards[1]) { if (preset() && layout && tick % 4 === 0 && trackHero(layout)) { layout = null; info(); } return; }
     const r = read();

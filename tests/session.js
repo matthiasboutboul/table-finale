@@ -13,6 +13,8 @@ const CASES = {
   neuf: { seats: 8, shape: 'rect', felt: ['#2a5f9a', '#0d2340'], persp: 0.7, chips: true, lang: 'en' },
   six_plat: { seats: 5, shape: 'oval', felt: ['#1d6b3f', '#1d6b3f'], persp: 1, chips: false, lang: 'fr' },
   neuf_gris: { seats: 8, shape: 'oval', felt: ['#4a4e55', '#1c1e22'], persp: 0.75, chips: true, lang: 'fr', dealer: 'grey' },
+  // un joueur absent pendant la détection (pas de place repérée pour lui) montre une carte en petit quand tu es couché
+  six_montre: { seats: 5, shape: 'oval', felt: ['#2f8a55', '#0f3d24'], persp: 0.7, chips: true, lang: 'fr', away: 0 },
   six_rouge: { seats: 5, shape: 'rect', felt: ['#8a2a34', '#3a0c12'], persp: 0.7, chips: true, lang: 'en', dealer: 'red', backs: '#2a4fd0' }
 };
 const NAME = process.argv[2] || 'six', C = Object.assign({}, CASES[NAME], JSON.parse(process.env.TF_OPT || '{}')), HANDS = +(process.argv[3] || (C.seats + 3));
@@ -59,7 +61,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         BETS.push([Math.round(640 + 330 * Math.cos(a) - 30 * Math.sin(a)), Math.round(380 + 135 * Math.sin(a))]);
       }
       BTNS.push([745, 610]); BETS.push([560, 520]);
-      window.__t.backs = SEATS.map(() => 1); window.__t.heroBtn = N; window.__t.nSeats = N;
+      window.__t.backs = SEATS.map((_, i) => (i === C.away ? 0 : 1)); window.__t.heroBtn = N; window.__t.nSeats = N;
       // perspective : 1 en bas de la table, C.persp au fond
       const sc = y => C.persp + (1 - C.persp) * Math.max(0, Math.min(1, (y - 140) / 470));
       const chip = (cx, cy, r, col) => {
@@ -83,6 +85,8 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + t.bb / 2 + '/' + t.bb, 40, 40);
         x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + t.pot, 580, 470);
         SEATS.forEach(([sx, sy], i) => {
+          // un adversaire montre ses cartes en petit, serrées l'une sur l'autre, à côté de sa place
+          if (t.small && t.small.seat === i) { x.save(); x.translate(sx - 50, sy + 2); x.scale(0.42, 0.42); card(t.small.cards[0], 0, 0); card(t.small.cards[1], 26, 0); x.restore(); }
           if (t.backs[i]) [sx, sx + 36].forEach(bx0 => { x.fillStyle = C.backs || '#9c1c2a'; x.fillRect(bx0, sy, 32, 46); x.strokeStyle = '#e8d8d8'; x.strokeRect(bx0 + 2, sy + 2, 28, 42); });
           x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText(['Dana', 'Dodo', 'Eddy', 'Ada', 'Lou', 'Doris', 'Bob', 'Didi'][i], sx + 8, sy - 8);
           x.fillStyle = '#20242c'; x.fillRect(sx - 6, sy + 50, 82, 22); x.fillStyle = '#f0d070'; x.font = 'bold 15px sans-serif'; x.fillText(String(1180 + 135 * i), sx + 8, sy + 66);
@@ -157,7 +161,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     const bIdx = btnSeat === 0 ? n - 1 : btnSeat - 1;
     if (h > 0) {
       // entre deux mains : tout est ramassé
-      await p.evaluate(() => Object.assign(window.__t, { hero: null, board: [], bets: {}, backs: window.__t.backs.map(() => 0), heroDim: false }));
+      await p.evaluate(() => Object.assign(window.__t, { hero: null, board: [], bets: {}, backs: window.__t.backs.map(() => 0), heroDim: false, small: null }));
       await p.waitForTimeout(1500);
     }
     // nouvelle main : blindes posées devant SB et BB
@@ -175,16 +179,24 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     let s2 = await st(); const q2 = await answer(); if (q2) s2 = await st();
     const fl = judge(s2.cards, hero.concat(flop), 'flop');
     // tu te couches : cartes retirées ou assombries
-    let gh = '';
+    let gh = '', moved = '';
+    const zone0 = await p.evaluate(() => { const m = JSON.parse(localStorage['table-finale-ecran'] || '{}'), a = m.profiles && m.profiles[m.cur] && m.profiles[m.cur].auto; return a && a.cards[0] ? a.cards[0].map(v => +v.toFixed(3)).join(',') : ''; });
     if (fold) {
-      await p.evaluate(fold => { const t = window.__t; if (fold === 'gone') t.hero = null; else t.heroDim = true; }, fold);
-      for (let k = 0; k < 3; k++) { await p.waitForTimeout(1000); const c = (await st()).cards.slice(0, 2).filter(Boolean); if (c.some(l => !hero.map(label).includes(l))) gh = c.join('/'); }
+      await p.evaluate(([fold, away]) => { const t = window.__t; if (fold === 'gone') { t.hero = null; if (away != null) { t.small = { seat: away, cards: ['4h', 'Kc'] }; t.backs[away] = 0; } } else t.heroDim = true; }, [fold, C.away]);
+      for (let k = 0; k < (C.away != null ? 6 : 3); k++) {
+        await p.waitForTimeout(1000);
+        const c = (await st()).cards.slice(0, 2).filter(Boolean); if (c.some(l => !hero.map(label).includes(l))) gh = c.join('/');
+        // tes zones de cartes déplacées ailleurs (sur la carte montrée par un adversaire)
+        const z = await p.evaluate(() => { const m = JSON.parse(localStorage['table-finale-ecran'] || '{}'), a = m.profiles && m.profiles[m.cur] && m.profiles[m.cur].auto; return a && a.cards[0] ? a.cards[0].map(v => +v.toFixed(3)).join(',') : ''; });
+        if (zone0 && z && z !== zone0) moved = z;
+      }
       if (gh) tally.ghost++;
+      if (moved) { tally.moved = (tally.moved || 0) + 1; gh += ' (zones déplacées : ' + zone0 + ' → ' + moved + ')'; }
     }
     console.log('   main ' + (h + 1) + ' | bouton ' + (btnSeat === 0 ? 'toi' : 'siège ' + btnSeat) + ' | position ' + (gp || '—') + (gp === wp ? '' : ' (attendu ' + wp + ')') + ' | ' + pre + ' | ' + fl + (fold ? ' | couché (' + fold + ')' + (gh ? ' → cartes fantômes ' + gh : '') : ''));
     btnSeat = (btnSeat + 1) % n; // le bouton passe au joueur suivant, dans le sens des aiguilles d'une montre
   }
   if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
-  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | zones déplacées ' + (tally.moved || 0) + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
   await b.close();
 })();
