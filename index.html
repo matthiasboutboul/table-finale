@@ -3109,8 +3109,15 @@ function mountScreenReader(host, api) {
           if (v2 != null && !Number.isInteger(v2) && String(v2).replace(/\D/g, '') === String(v)) { raw = raw2; t = t2; v = v2; }
         }
       }
+      // la zone de la mise à payer tombe parfois sur un autre bouton d'action : « Miser 40 » n'apparaît que s'il n'y a
+      // rien à payer ; « Relancer à 60 » donne le montant de la relance, pas celui à payer
+      let unk = false;
+      if (k === 'call' && v != null && !/(suiv|pay|call|igual|pagar|chiama|mitgeh|check|parole)/i.test(t)) {
+        if (/(miser|mise\b|bet|apost|apuest|punta|setzen)/i.test(t)) v = 0;
+        else if (/(relan|raise|subir|sube|rilanc|erh[oö]h)/i.test(t)) { v = null; unk = true; }
+      }
       if (window.__tfDebug) window.__tfDebug.push({ why: 'amt', k, raw: raw.trim(), t, v });
-      seen.amt[k] = v != null ? v : t ? (k === 'call' ? 0 : '?') : null;
+      seen.amt[k] = v != null ? v : unk ? '?' : t ? (k === 'call' ? 0 : '?') : null;
       seen.amtTxt[k] = t;
       ocrCache[k] = { sig: pr.sig, v: seen.amt[k] };
     }
@@ -4202,7 +4209,12 @@ function liveAdvise(o) {
   let eq = EQ_CACHE.get(ek);
   if (eq === undefined) { eq = equityMulti(hero, board, nEq, combos, sims); EQ_CACHE.set(ek, eq); if (EQ_CACHE.size > 400) EQ_CACHE.delete(EQ_CACHE.keys().next().value); }
   if (eq === null) return { msg: 'Calcul impossible avec ces cartes.' };
-  const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb, pos = o.pos;
+  const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb;
+  // position non lue (bouton du donneur pas trouvé) : avant le flop, la mise à payer la trahit souvent (rien à payer :
+  // grosse blinde ; une demi-blinde : petite blinde) ; sinon conseil prudent, comme si tu parlais en premier, plutôt
+  // que de se rabattre sur l'équité seule (qui ne propose presque que payer ou se coucher)
+  let pos = o.pos, posGuess = null;
+  if (street === 'pre' && !pos && bb > 0) { pos = call === 0 ? 'BB' : Math.abs(call - bb / 2) <= bb * 0.05 ? 'SB' : 'UTG'; posGuess = pos; }
   const stackBB = stack != null && bb > 0 ? stack / bb : null;
   const need = call > 0 ? call / (pot + call) : 0, fair = 1 / (nEq + 1);
   const ctx = { hero, board, eq, need, fair, pot, call, stack, street, nOpp: nEq, pos, stackBB, bb, sit: o.sit || 'auto', sims, players: o.players || null };
@@ -4213,14 +4225,14 @@ function liveAdvise(o) {
       ctx.callBB = call / bb; ctx.potBB = pot / bb;
       try { res = levelPre(livePre(ctx), ctx, lvl); } catch (e) { res = null; }
     }
-    note = res ? 'Conseil tiré de tes ranges (onglet Parcours) pour ' + RV_POS_FR[pos] + (stackBB != null ? ' à ' + nb(stackBB) + ' BB.' : ', tapis inconnu (40 BB supposés).') + ' Équité calculée contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + '.'
+    note = res ? (posGuess ? 'Position non lue : ' + (posGuess === 'UTG' ? 'conseil prudent, comme si tu parlais en premier. Indique ta position (ou relance la détection) pour un conseil plus juste. ' : posGuess === 'BB' ? 'rien à payer, tu es sans doute grosse blinde. ' : 'une demi-blinde à payer, tu es sans doute petite blinde. ') : '') + 'Conseil tiré de tes ranges (onglet Parcours) pour ' + RV_POS_FR[pos] + (stackBB != null ? ' à ' + nb(stackBB) + ' BB.' : ', tapis inconnu (40 BB supposés).') + ' Équité calculée contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + '.'
       : (!pos ? 'Indique ta position pour un conseil selon tes ranges. ' : !(bb > 0) ? 'Indique la grosse blinde pour un conseil selon tes ranges. ' : '') + 'Conseil basé sur l\'équité seule.';
   }
   if (!res) {
     res = livePost(ctx, lvl);
     if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (o.prof ? ' jouant le top ' + o.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
   }
-  return { res, eq, need, fair, call, pot, pos, stackBB, note, hero, board, street, lvl, nOpp: n, evc: eq * (pot + call) - call };
+  return { res, eq, need, fair, call, pot, pos: o.pos || null, posGuess, stackBB, note, hero, board, street, lvl, nOpp: n, evc: eq * (pot + call) - call };
 }
 // historique des mains (onglet Stats) : une main = deux cartes, un conseil retenu par tour
 function handLog() {
@@ -4328,7 +4340,7 @@ function wLive(host) {
       out.innerHTML =
         '<div class="live-act" style="border-color:' + col + '"><div class="small muted">Coach : ' + esc(COACH_LV[st.lvl].label) + '</div><div class="big" style="color:' + col + '">' + esc(r.label) + '</div><p class="small" style="margin:4px 0 0">' + esc(r.why) + '</p></div>' +
         '<div class="kv">' + fact('Équité', fmt1(v.eq * 100) + ' %') + (v.call > 0 ? fact('Seuil pour payer', fmt1(v.need * 100) + ' %') + fact('Gain moyen du call', '<span class="sg">' + (v.evc >= 0 ? '+' : '−') + '</span>' + amtFmt(Math.abs(Math.round(v.evc * 10) / 10))) : fact('Part équitable', fmt1(v.fair * 100) + ' %')) +
-        (v.pos ? fact('Position', RV_POS_FR[v.pos]) : '') + (v.stackBB != null ? fact('Tapis', nb(v.stackBB) + ' BB') : '') + '</div>' +
+        (v.pos ? fact('Position', RV_POS_FR[v.pos]) : v.posGuess ? fact('Position', RV_POS_FR[v.posGuess] + ' (supposée)') : '') + (v.stackBB != null ? fact('Tapis', nb(v.stackBB) + ' BB') : '') + '</div>' +
         (r.lines.length ? '<ul class="plain small live-lines">' + r.lines.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul>' : '') +
         '<p class="small muted" style="margin-top:10px">' + esc(v.note) + '</p>';
     }
@@ -4343,7 +4355,7 @@ function wLive(host) {
     el.innerHTML = '<div class="pip-cards">' + cardsHTML(v.hero, 'sm') + (v.board.length ? '<span class="pip-sep"></span>' + cardsHTML(v.board, 'sm') : '') + '</div>' +
       '<div class="pip-act" style="color:' + col + '">' + esc(v.res.label) + '</div>' +
       '<div class="pip-kv"><span>Coach : ' + esc(COACH_LV[st.lvl].label) + '</span></div>' +
-      '<div class="pip-kv"><span>Équité <b>' + fmt1(v.eq * 100) + ' %</b></span>' + (v.call > 0 ? '<span>Seuil <b>' + fmt1(v.need * 100) + ' %</b></span>' : '') + (v.pos ? '<span>' + esc(RV_POS_FR[v.pos]) + '</span>' : '') + (v.stackBB != null ? '<span>' + nb(v.stackBB) + ' BB</span>' : '') + '</div>' +
+      '<div class="pip-kv"><span>Équité <b>' + fmt1(v.eq * 100) + ' %</b></span>' + (v.call > 0 ? '<span>Seuil <b>' + fmt1(v.need * 100) + ' %</b></span>' : '') + (v.pos || v.posGuess ? '<span>' + esc(RV_POS_FR[v.pos || v.posGuess]) + (v.pos ? '' : ' ?') + '</span>' : '') + (v.stackBB != null ? '<span>' + nb(v.stackBB) + ' BB</span>' : '') + '</div>' +
       '<p class="pip-why">' + esc(v.res.why) + '</p>';
   }
   async function togglePip() {

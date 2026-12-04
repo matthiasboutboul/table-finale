@@ -16,6 +16,8 @@ const CASES = {
   petite: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', scale: 0.6, want: ['Hijack', 'Bouton'] },
   // trois boutons d'action côte à côte (se coucher, suivre, relancer à), en anglais
   boutons: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', buttons: true, want: ['Hijack', 'Bouton'] },
+  // sans mise à payer, les boutons se décalent : « Parole » à gauche, « Miser 40 » à la place de « Suivre »
+  boutons_decales: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', buttons: true, shiftBtns: true, want: ['Hijack', 'Bouton'] },
   // tes cartes 1,4 fois plus grandes que celles du tableau
   grandes: { felt: '#2d5f3c', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', heroScale: 1.4, want: ['Hijack', 'Bouton'] },
   // la fenêtre est réduite pendant la partie (avant la main 2) : tout passe à 75 %
@@ -177,9 +179,12 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         x.fillStyle = C.ink || '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
         if (C.buttons) {
           const en = C.lang === 'en', btn = (bx, col, txt) => { x.fillStyle = col; x.fillRect(bx, 700, 200, 50); x.fillStyle = '#fff'; x.font = 'bold 19px sans-serif'; x.fillText(txt, bx + 18, 732); };
-          btn(320, '#6b6f78', en ? 'Fold' : 'Se coucher');
-          btn(540, '#2350d8', t.call ? (en ? 'Call ' : 'Suivre ') + amt(t.call) : (en ? 'Check' : 'Parole'));
-          btn(760, '#c0392b', t.call ? (en ? 'Raise to ' : 'Relancer à ') + amt(t.call * 3) : (en ? 'Bet ' : 'Miser ') + amt(t.bb * 2));
+          if (C.shiftBtns && !t.call) { btn(320, '#2350d8', en ? 'Check' : 'Parole'); btn(540, '#c0392b', (en ? 'Bet ' : 'Miser ') + amt(t.bb * 2)); }
+          else {
+            btn(320, '#6b6f78', en ? 'Fold' : 'Se coucher');
+            btn(540, '#2350d8', t.call ? (en ? 'Call ' : 'Suivre ') + amt(t.call) : (en ? 'Check' : 'Parole'));
+            btn(760, '#c0392b', t.call ? (en ? 'Raise to ' : 'Relancer à ') + amt(t.call * 3) : (en ? 'Bet ' : 'Miser ') + amt(t.bb * 2));
+          }
         } else {
           x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
           x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + amt(t.call) : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
