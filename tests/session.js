@@ -13,7 +13,7 @@ const CASES = {
   neuf: { seats: 8, shape: 'rect', felt: ['#2a5f9a', '#0d2340'], persp: 0.7, chips: true, lang: 'en' },
   six_plat: { seats: 5, shape: 'oval', felt: ['#1d6b3f', '#1d6b3f'], persp: 1, chips: false, lang: 'fr' },
   neuf_gris: { seats: 8, shape: 'oval', felt: ['#4a4e55', '#1c1e22'], persp: 0.75, chips: true, lang: 'fr', dealer: 'grey' },
-  six_rouge: { seats: 5, shape: 'rect', felt: ['#8a2a34', '#3a0c12'], persp: 0.7, chips: true, lang: 'en', dealer: 'red' }
+  six_rouge: { seats: 5, shape: 'rect', felt: ['#8a2a34', '#3a0c12'], persp: 0.7, chips: true, lang: 'en', dealer: 'red', backs: '#2a4fd0' }
 };
 const NAME = process.argv[2] || 'six', C = Object.assign({}, CASES[NAME], JSON.parse(process.env.TF_OPT || '{}')), HANDS = +(process.argv[3] || (C.seats + 3));
 // mains distribuées (les mêmes à chaque essai)
@@ -83,7 +83,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + t.bb / 2 + '/' + t.bb, 40, 40);
         x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + t.pot, 580, 470);
         SEATS.forEach(([sx, sy], i) => {
-          if (t.backs[i]) [sx, sx + 36].forEach(bx0 => { x.fillStyle = '#9c1c2a'; x.fillRect(bx0, sy, 32, 46); x.strokeStyle = '#e8d8d8'; x.strokeRect(bx0 + 2, sy + 2, 28, 42); });
+          if (t.backs[i]) [sx, sx + 36].forEach(bx0 => { x.fillStyle = C.backs || '#9c1c2a'; x.fillRect(bx0, sy, 32, 46); x.strokeStyle = '#e8d8d8'; x.strokeRect(bx0 + 2, sy + 2, 28, 42); });
           x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText(['Dana', 'Dodo', 'Eddy', 'Ada', 'Lou', 'Doris', 'Bob', 'Didi'][i], sx + 8, sy - 8);
           x.fillStyle = '#20242c'; x.fillRect(sx - 6, sy + 50, 82, 22); x.fillStyle = '#f0d070'; x.font = 'bold 15px sans-serif'; x.fillText(String(1180 + 135 * i), sx + 8, sy + 66);
         });

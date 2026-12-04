@@ -2517,7 +2517,7 @@ function mountScreenReader(host, api) {
     if (best) return best;
     // jeton gris ou semi-transparent, plus sombre qu'un jeton blanc : nettement plus clair que le tapis, peu coloré,
     // avec une lettre sombre ; à confirmer en lisant sa lettre (relaxed)
-    const m3 = new Uint8Array(W * H), lim = Math.max(0.5, felt[2] + 0.25);
+    const m3 = new Uint8Array(W * H), lim = Math.max(0.45, felt[2] + 0.18), rel = [];
     for (let i = 0; i < W * H; i++) { const q = Q[i]; m3[i] = q[2] > lim && q[1] < 0.35 ? 1 : 0; }
     components(m3, W, H).forEach(c => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
@@ -2533,10 +2533,14 @@ function mountScreenReader(host, api) {
       for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; if (lum(y * W + x) < dth) dark++; }
       const dr = tot ? dark / tot : 0;
       if (dr < 0.06 || dr > 0.6) return;
-      if (!round(c, i => m3[i]) || !alone(c, i => m3[i]) || hole(c, i => lum(i) < dth)) return;
-      const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
-      if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h, relaxed: true };
+      if (!round(c, i => m3[i]) || !alone(c, i => m3[i])) return;
+      // le centre sombre ressemble au fond (le trou d'un « 0 », ou une lettre presque de la couleur d'un tapis gris foncé) :
+      // pas exclu ici, puisque la lettre sera lue pour confirmer, mais essayé après les autres
+      const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25) - (hole(c, i => lum(i) < dth) ? 0.5 : 0);
+      rel.push({ score, x: cx - w / 2, y: cy - h / 2, w, h, relaxed: true });
     });
+    rel.sort((a, b) => b.score - a.score);
+    if (rel.length) best = Object.assign(rel[0], { alts: rel.slice(1, 3) });
     return best;
   }
   // paires possibles pour tes deux cartes (des plus basses aux plus hautes) : deux cartes côte à côte,
@@ -2829,14 +2833,20 @@ function mountScreenReader(host, api) {
         if (window.__tfDebug) window.__tfDebug.push({ why: 'btn-forme', ds: ds && [ds.x, ds.y, ds.w, ds.h].map(Math.round) });
         // jeton gris trouvé par une recherche plus large : il faut que sa lettre soit bien un « D »
         if (ds && ds.relaxed) {
-          const dsc = discSearch(ds.x + ds.w * 0.4, ds.y + ds.h * 0.4, ds.x + ds.w * 0.6, ds.y + ds.h * 0.6, Math.max(ds.w, ds.h) * 0.35, Math.max(ds.w, ds.h) * 0.75);
-          let t = '';
-          if (dsc) {
-            while (ocrBusy) await new Promise(r => setTimeout(r, 100));
-            ocrBusy = true;
-            try { t = await readBadge(dsc, await ocrWorker()); } catch (e) { t = ''; } finally { ocrBusy = false; }
+          // jusqu'à trois jetons gris candidats : le premier dont la lettre se lit « D » l'emporte
+          let ok = null;
+          for (const q of [ds].concat(ds.alts || [])) {
+            const dsc = discSearch(q.x + q.w * 0.4, q.y + q.h * 0.4, q.x + q.w * 0.6, q.y + q.h * 0.6, Math.max(q.w, q.h) * 0.35, Math.max(q.w, q.h) * 0.75);
+            let t = '';
+            if (dsc) {
+              while (ocrBusy) await new Promise(r => setTimeout(r, 100));
+              ocrBusy = true;
+              try { t = await readBadge(dsc, await ocrWorker()); } catch (e) { t = ''; } finally { ocrBusy = false; }
+            }
+            if (window.__tfDebug) window.__tfDebug.push({ why: 'btn-gris', at: [q.x, q.y, q.w].map(Math.round), t });
+            if (/^D/.test(t)) { ok = q; break; }
           }
-          if (!/^D/.test(t)) ds = null;
+          ds = ok;
         }
         if (ds) {
           const pad = ds.w * 0.15, bx = ds.x - pad, by = ds.y - pad, side = Math.max(ds.w, ds.h) + pad * 2;
@@ -2948,7 +2958,7 @@ function mountScreenReader(host, api) {
     for (let y = 2; y < RH - 3; y++) if (fr[y] >= 0.6 && fr[y + 1] >= 0.6 && fr[y + 2] >= 0.6 && fr[y - 1] < 0.35 && fr[y - 2] < 0.35 && (best === null || Math.abs(y - z0) < Math.abs(best - z0))) best = y;
     if (best === null) return r;
     const dy = (best - z0) / RH * hh;
-    if (Math.abs(dy) < r.sh * 0.04 || Math.abs(dy) > r.sh * 0.3) return r;
+    if (Math.abs(dy) < r.sh * 0.06 || Math.abs(dy) > r.sh * 0.3) return r;
     return Object.assign({}, r, { sy: Math.max(0, Math.min(vh - r.sh, r.sy + dy)) });
   }
   const snapOn = i => i < 2 && !!preset() && preset().kind !== 'pm' && !preset().heroManual;
