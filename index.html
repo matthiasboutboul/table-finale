@@ -2039,7 +2039,44 @@ function components(mask, W, H, rgba) {
     }
     out.push(c);
   }
+  out.lab = lab;
   return out;
+}
+// dessin d'une figure (Valet, Dame, Roi) : grande plage non blanche entourée par la face blanche, d'au moins
+// la moitié de sa largeur et de sa hauteur. Ce n'est ni la valeur ni un symbole : on l'écarte pour lire la carte.
+function pictureMask(white, W, H, bb) {
+  const m = new Uint8Array(W * H), bw = bb[2] - bb[0] + 1, bh = bb[3] - bb[1] + 1;
+  for (let y = bb[1]; y <= bb[3]; y++) {
+    let l = -1, r = -1;
+    for (let x = bb[0]; x <= bb[2]; x++) if (white[y * W + x]) { if (l < 0) l = x; r = x; }
+    for (let x = l + 1; l >= 0 && x < r; x++) if (!white[y * W + x]) m[y * W + x] = 1;
+  }
+  const cs = components(m, W, H), out = new Uint8Array(W * H);
+  let any = false;
+  cs.forEach((c, k) => {
+    const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1;
+    if (cw <= bw * 0.45 || ch <= bh * 0.5) return;
+    // seulement le cœur du dessin (colonnes et lignes qu'il remplit au moins à moitié) : la valeur, si elle le touche, reste
+    const col = new Int32Array(cw), row = new Int32Array(ch);
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cs.lab[y * W + x] === k + 1) { col[x - c.x0]++; row[y - c.y0]++; }
+    let x0 = -1, x1 = -1, y0 = -1, y1 = -1;
+    for (let x = 0; x < cw; x++) if (col[x] >= ch * 0.5) { if (x0 < 0) x0 = x; x1 = x; }
+    for (let y = 0; y < ch; y++) if (row[y] >= cw * 0.5) { if (y0 < 0) y0 = y; y1 = y; }
+    if (x0 < 0 || y0 < 0 || x1 - x0 + 1 <= bw * 0.4 || y1 - y0 + 1 <= bh * 0.45) return;
+    for (let y = c.y0 + y0; y <= c.y0 + y1; y++) for (let x = c.x0 + x0; x <= c.x0 + x1; x++) if (cs.lab[y * W + x] === k + 1) { out[y * W + x] = 1; any = true; }
+  });
+  return any ? out : null;
+}
+// surface entourée par une forme blanche : chaque point compris entre ses bords gauche et droit sur sa ligne,
+// et entre ses bords haut et bas sur sa colonne ; avec la part de chaque côté de la boîte que la forme touche
+function framedArea(lab, id, c, W) {
+  const w = c.x1 - c.x0 + 1, h = c.y1 - c.y0 + 1, rl = new Int32Array(h).fill(w), rr = new Int32Array(h).fill(-1), ct = new Int32Array(w).fill(h), cb = new Int32Array(w).fill(-1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (lab[(c.y0 + y) * W + c.x0 + x] === id) { if (x < rl[y]) rl[y] = x; rr[y] = x; if (y < ct[x]) ct[x] = y; cb[x] = y; }
+  let n = 0, top = 0, bot = 0, left = 0, right = 0;
+  const ty = Math.max(1, h * 0.06), tx = Math.max(1, w * 0.06);
+  for (let y = 0; y < h; y++) { for (let x = rl[y]; x <= rr[y]; x++) if (y >= ct[x] && y <= cb[x]) n++; if (rl[y] <= tx) left++; if (rr[y] >= w - 1 - tx) right++; }
+  for (let x = 0; x < w; x++) { if (ct[x] <= ty) top++; if (cb[x] >= h - 1 - ty) bot++; }
+  return { n, sides: Math.min(top / w, bot / w, left / h, right / h) };
 }
 // lecture directe d'une carte : symboles de référence ♠ ♥ ♦ ♣ dessinés dans plusieurs polices
 function bboxOf(m, W, H) {
@@ -2340,7 +2377,18 @@ function mountScreenReader(host, api) {
     fcan.width = W; fcan.height = H; fctx.drawImage(video, 0, 0, W, H);
     const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); m[i] = mn > 190 && mx - mn < 50 ? 1 : 0; }
-    return components(m, W, H).map(c => ({ x0: c.x0 * sc, y0: c.y0 * sc, x1: (c.x1 + 1) * sc, y1: (c.y1 + 1) * sc, n: c.n * sc * sc }))
+    const cs = components(m, W, H);
+    return cs.map((c, k) => {
+      const w = c.x1 - c.x0 + 1, h = c.y1 - c.y0 + 1;
+      let n = c.n;
+      // figure (Valet, Dame, Roi) : un dessin en couleur occupe presque toute la face, le blanc n'est qu'un cadre
+      // autour du dessin et le coin de la valeur. Si ce cadre fait tout le tour, on compte la carte entière.
+      if (n <= w * h * 0.5 && n >= w * h * 0.22 && w >= 6 && h * sc > fh * 0.05 && h * sc < fh * 0.35) {
+        const fa = framedArea(cs.lab, k + 1, c, W);
+        if (fa.sides >= 0.6) n = fa.n;
+      }
+      return { x0: c.x0 * sc, y0: c.y0 * sc, x1: (c.x1 + 1) * sc, y1: (c.y1 + 1) * sc, n: n * sc * sc };
+    })
       .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0; return h > fh * 0.05 && h < fh * 0.35 && c.n / (w * h) > 0.5 && c.x0 > f.left - fh * 0.1 && c.x1 < f.right + fh * 0.1 && c.y0 > f.top - fh * 0.1 && c.y1 < f.bottom + fh * 0.45; })
       .map(c => Object.assign(c, { w: c.x1 - c.x0, h: c.y1 - c.y0, cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, ar: (c.y1 - c.y0) / (c.x1 - c.x0) }));
   }
@@ -3326,8 +3374,10 @@ function mountScreenReader(host, api) {
     const d = x.getImageData(0, 0, W0, H0).data, white = new Uint8Array(W0 * H0);
     for (let i = 0; i < W0 * H0; i++) { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2]; white[i] = Math.min(R, G, B) > 185 && Math.max(R, G, B) - Math.min(R, G, B) < 60 ? 1 : 0; }
     const bb = bboxOf(white, W0, H0); if (!bb) return null;
+    const pic = pictureMask(white, W0, H0, bb);
     let n = 0, sr = 0, sg = 0, sb = 0;
     for (let y = bb[1]; y <= bb[3]; y++) for (let xx = bb[0]; xx <= bb[2]; xx++) {
+      if (pic && pic[y * W0 + xx]) continue;
       const i = (y * W0 + xx) * 4, q = hsv(d[i], d[i + 1], d[i + 2]);
       if (q[2] < 0.55 || q[1] > 0.35) { n++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
     }
@@ -3419,8 +3469,10 @@ function mountScreenReader(host, api) {
     let red = 0, blk = 0, blu = 0, grn = 0;
     const spanL = new Int32Array(H).fill(W), spanR = new Int32Array(H).fill(-1);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (white[(bb[1] + y) * W0 + bb[0] + x]) { if (x < spanL[y]) spanL[y] = x; spanR[y] = x; }
+    const pic = pictureMask(white, W0, H0, bb);
+    if (pic) info0.pic = 1;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      if (x < spanL[y] || x > spanR[y]) continue;
+      if (x < spanL[y] || x > spanR[y] || (pic && pic[(bb[1] + y) * W0 + bb[0] + x])) continue;
       const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], lum = R * 0.3 + G * 0.59 + B * 0.11, k = y * W + x;
       const q = hsv(R, G, B);
       if (q[1] > 0.35 && q[2] > 0.3) {
@@ -3486,7 +3538,7 @@ function mountScreenReader(host, api) {
       const uni = new Uint8Array(W * H), gc = mk(W + P0 * 2, H + P0 * 2), gx = gc.getContext('2d'), gim = gx.createImageData(gc.width, gc.height);
       gim.data.fill(255);
       for (let y = 0; y < H; y++) for (let x = spanL[y]; x <= spanR[y]; x++) {
-        const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, lum = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11, j = ((y + P0) * gc.width + x + P0) * 4;
+        const i = ((bb[1] + y) * W0 + bb[0] + x) * 4, lum = pic && pic[i / 4] ? 255 : d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11, j = ((y + P0) * gc.width + x + P0) * 4;
         uni[y * W + x] = lum < 170 ? 1 : 0;
         gim.data[j] = gim.data[j + 1] = gim.data[j + 2] = Math.round(lum);
       }

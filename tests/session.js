@@ -15,6 +15,9 @@ const CASES = {
   neuf_gris: { seats: 8, shape: 'oval', felt: ['#4a4e55', '#1c1e22'], persp: 0.75, chips: true, lang: 'fr', dealer: 'grey' },
   // un joueur absent pendant la détection (pas de place repérée pour lui) montre une carte en petit quand tu es couché
   six_montre: { seats: 5, shape: 'oval', felt: ['#2f8a55', '#0f3d24'], persp: 0.7, chips: true, lang: 'fr', away: 0 },
+  // figures dessinées (Valet, Dame, Roi : portrait en couleur sur presque toute la face), cartes côte à côte ou serrées
+  six_figures: { seats: 5, shape: 'oval', felt: ['#2f8a55', '#0f3d24'], persp: 0.7, chips: true, lang: 'fr', faces: true },
+  neuf_figures: { seats: 8, shape: 'rect', felt: ['#2a5f9a', '#0d2340'], persp: 0.7, chips: true, lang: 'en', faces: true, step: 44, anim: true, raise: true },
   six_rouge: { seats: 5, shape: 'rect', felt: ['#8a2a34', '#3a0c12'], persp: 0.7, chips: true, lang: 'en', dealer: 'red', backs: '#2a4fd0' }
 };
 const NAME = process.argv[2] || 'six', C = Object.assign({}, CASES[NAME], JSON.parse(process.env.TF_OPT || '{}')), HANDS = +(process.argv[3] || (C.seats + 3));
@@ -49,7 +52,20 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
         x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
         const rk = str[0] === 'T' ? '10' : str[0];
-        x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66);
+        x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39);
+        if (C.faces && 'JQK'.includes(str[0])) {
+          // figure : un portrait en couleur occupe presque toute la face, seul le coin reste blanc
+          const ink = RED[str[1]] ? '#cc1f2b' : '#151515', px0 = X + 18, py0 = Y + 5, pw = 42, ph = 82;
+          x.fillStyle = '#e8b830'; x.fillRect(px0, py0, pw, ph);
+          [[0, 1], [1, -1]].forEach(([k, d]) => {
+            x.save(); x.translate(px0 + pw / 2, py0 + ph / 2); x.scale(d, d);
+            x.fillStyle = '#c8202a'; x.fillRect(-21, 4, 24, 37); x.fillStyle = '#2050b0'; x.fillRect(3, 4, 18, 37);
+            x.fillStyle = '#1a1a1a'; x.fillRect(-9, -40, 18, 9); x.fillStyle = '#f0d4b0'; x.fillRect(-7, -31, 14, 16);
+            x.fillStyle = '#2a9a50'; x.fillRect(-13, -15, 26, 19); x.fillStyle = ink; x.font = '12px sans-serif'; x.textAlign = 'center'; x.fillText(SY[str[1]], -13, -27);
+            x.restore();
+          });
+          x.strokeStyle = '#333'; x.lineWidth = 1.5; x.strokeRect(px0, py0, pw, ph); x.lineWidth = 1; x.textAlign = 'center';
+        } else { x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66); }
         x.textAlign = 'left';
         if (dim) { x.fillStyle = 'rgba(0,0,0,0.55)'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill(); }
       };
@@ -105,7 +121,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
           x.font = 'bold ' + Math.round(15 * s) + 'px sans-serif'; x.textAlign = 'center'; x.fillText('D', bx, by + 5 * s); x.textAlign = 'left'; }
         t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
         if (t.hero) [0, 1].forEach(i => {
-          const X = 572 + 72 * i, Y = 555 - (C.raise && t.myTurn ? 12 : 0), pr = C.anim && t.dealAt ? (performance.now() - t.dealAt - i * 250) / 900 : 1;
+          const X = 640 - (C.step || 72) / 2 - 32 + (C.step || 72) * i, Y = 555 - (C.raise && t.myTurn ? 12 : 0), pr = C.anim && t.dealAt ? (performance.now() - t.dealAt - i * 250) / 900 : 1;
           if (pr >= 1) return card(t.hero[i], X, Y, t.heroDim);
           if (pr < 0) return;
           // distribution : la carte part du centre de dos, grandit en venant vers toi, puis se retourne
