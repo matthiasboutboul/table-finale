@@ -429,6 +429,9 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 .ptab th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 6px 8px; }
 .ptab td { padding: 8px 6px; border-top: 1px solid var(--line); }
 .pk-hint { color: var(--orange); }
+.scr-diag { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
+.scr-diag-msg { flex-basis: 100%; margin: 0; color: var(--jade); }
+.scr-diag-msg:empty { display: none; }
 .desk-only { display: none; }
 .side-in { display: grid; gap: 10px; }
 .side-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -2104,10 +2107,14 @@ function posFromOffset(k, n) {
 }
 // « MAIN 2 | BLINDES 10 / 20 | JOUEURS 4 / 4 » -> { bb: 20, n: 4 }
 function parseHead(t) {
+  t = String(t || '').replace(/[$€£¥₹]/g, ''); // « $0.05/$0.10 », « 0,05 € / 0,10 € »
   const bm = /BLIND\w*\W*([\d][\d .,]*?\s*[kKmM]?)\s*\/\s*(\d[\d .,]*(?:\s*[kKmM](?![a-zA-Z]))?)/i.exec(t), jm = /JOUEUR\w*\W*(\d+)/i.exec(t);
   // sans le mot « Blindes » : le second nombre d'un « petite / grosse »
   const am = bm ? null : /(\d[\d .,]*?\s*[kKmM]?)\s*\/\s*(\d[\d.,]*(?:\s*[kKmM](?![a-zA-Z]))?)/.exec(t);
-  return { bb: bm ? parseAmount(bm[2].trim()) : am ? parseAmount(am[2].trim()) : null, n: jm ? +jm[1] : null };
+  // barre perdue (« 10 20 ») : deux nombres dont le second fait 1,5 à 3 fois le premier
+  let pm = null;
+  if (!bm && !am) { const re = /(?:^|[^\d.,])(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)(?![\d.,])/g; let m; while ((m = re.exec(t))) { const a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.')); if (a > 0 && b / a >= 1.5 && b / a <= 3) { pm = m; break; } re.lastIndex = m.index + 1; } }
+  return { bb: bm ? parseAmount(bm[2].trim()) : am ? parseAmount(am[2].trim()) : pm ? parseAmount(pm[2]) : null, n: jm ? +jm[1] : null };
 }
 
 // lecture des montants : Tesseract.js, chargé à la demande depuis le CDN
@@ -2203,6 +2210,7 @@ function mountScreenReader(host, api) {
       '<div class="scr-teach" hidden></div>' +
       '<div class="lbl" style="margin:4px 0 6px">Zones à placer</div><div class="scr-zones"></div>' +
       '<div class="row"><button class="btn ghost sm" data-s="forget" style="flex:1">Oublier ce qui a été appris</button><button class="btn ghost sm" data-s="stop" style="flex:1">Arrêter la lecture</button></div>' +
+      '<div class="scr-diag"><button class="btn ghost sm" data-s="diag">Enregistrer un diagnostic</button><span class="small muted">Quelque chose est mal lu ? Cette image montre ce que l\'outil voit et ce qu\'il a lu : envoie-la à la personne qui t\'aide.</span><p class="scr-diag-msg small" aria-live="polite"></p></div>' +
     '</div>';
   const box = $('.scr', host), view = $('.scr-view', host), vctx = view.getContext('2d'), msg = $('.scr-msg', host);
   const teachBox = $('.scr-teach', host), startBtn = $('[data-s=start]', host), sel = $('.scr-sel', host), zonesBox = $('.scr-zones', host);
@@ -2231,6 +2239,7 @@ function mountScreenReader(host, api) {
   };
   // lectures ratées : on ne retente qu'après avoir appris un nouveau symbole sur ce site
   const autoFail = new Map(), failedNow = k => autoFail.has(k) && autoFail.get(k) === symGen;
+  let lastDetect = null;
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
   let dealt = new Set(), handKey = '', btnOwner = null, layout = null;
   const preset = () => P().auto || null;
@@ -2275,13 +2284,18 @@ function mountScreenReader(host, api) {
     zoneChips();
   }
   const px = z => { const vw = video.videoWidth, vh = video.videoHeight, x0 = Math.max(0, z[0]), y0 = Math.max(0, z[1]); return { sx: x0 * vw, sy: y0 * vh, sw: Math.max(2, Math.min(1 - x0, z[2] - (x0 - z[0])) * vw), sh: Math.max(2, Math.min(1 - y0, z[3] - (y0 - z[1])) * vh) }; };
-  // tapis vert : plus grande zone verte, repérée sur une image réduite
+  // tapis : plus grande zone de sa couleur, repérée sur une image réduite. hue est une teinte (tapis vert, bleu, rouge…)
+  // ou, pour un tapis gris ou noir sans couleur, { g: [r, g, b], t: tolérance }
   function findFelt(hue) {
     const vw = video.videoWidth, vh = video.videoHeight, FW = 640, FH = Math.max(1, Math.round(vh * FW / vw));
     fcan.width = FW; fcan.height = FH; fctx.drawImage(video, 0, 0, FW, FH);
     const d = fctx.getImageData(0, 0, FW, FH).data, rows = new Array(FH).fill(0), cols = new Array(FW).fill(0);
-    const mask = new Uint8Array(FW * FH);
-    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const i = (y * FW + x) * 4, q = hsv(d[i], d[i + 1], d[i + 2]); if (q[1] >= 0.25 && q[2] >= 0.15 && hueDist(q[0], hue) <= 22) { mask[y * FW + x] = 1; rows[y]++; cols[x]++; } }
+    const mask = new Uint8Array(FW * FH), G = hue && typeof hue === 'object' ? hue.g : null, GT = G ? hue.t || 40 : 0;
+    for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) {
+      const i = (y * FW + x) * 4, q = hsv(d[i], d[i + 1], d[i + 2]);
+      const on = G ? q[1] < 0.3 && Math.hypot(d[i] - G[0], d[i + 1] - G[1], d[i + 2] - G[2]) < GT : q[1] >= 0.25 && q[2] >= 0.15 && hueDist(q[0], hue) <= 22;
+      if (on) { mask[y * FW + x] = 1; rows[y]++; cols[x]++; }
+    }
     // le tapis = la plus grande zone de sa couleur, rectangle ou ovale
     const big = components(mask, FW, FH).sort((a, b) => b.n - a.n)[0];
     if (!big || big.n < FW * FH * 0.05) return null;
@@ -2304,6 +2318,8 @@ function mountScreenReader(host, api) {
     } else if (pr.head) p.amt.head = R(pr.head);
     const area = [Math.max(0, f.left / vw - 0.03), Math.max(0, f.top / vh - 0.05), Math.min(1, (f.right - f.left) / vw + 0.06), Math.min(1, (f.bottom - f.top) / vh + 0.1)];
     p.btn = pr.btn ? { r: R(pr.btn.box), tw: pr.btn.tw, th: pr.btn.th, t: pr.btn.t, area } : null;
+    p.sbB = pr.sbB ? { r: R(pr.sbB.box), tw: pr.sbB.tw, th: pr.sbB.th, t: pr.sbB.t, area } : null;
+    p.bbB = pr.bbB ? { r: R(pr.bbB.box), tw: pr.bbB.tw, th: pr.bbB.th, t: pr.bbB.t, area } : null;
     p.seats = (pr.seats || []).map(R);
     return { k, cx, top: f.top, left: f.left, right: f.right, bottom: f.bottom };
   }
@@ -2356,6 +2372,55 @@ function mountScreenReader(host, api) {
     return true;
   }
   // bouton du donneur repéré par sa forme : petit disque clair (blanc ou doré) avec une lettre sombre au centre
+  // pastille ronde (bouton « D », « PB », « GB »…) : pourtour d'une seule couleur, différente de ce qui l'entoure,
+  // et une lettre au centre. On cherche son centre et son rayon dans une zone de l'image.
+  function discSearch(xa, ya, xb, yb, rMin, rMax) {
+    const pad = rMax * 1.5, X0 = xa - pad, Y0 = ya - pad, X1 = xb + pad, Y1 = yb + pad;
+    const s = Math.min(6, Math.max(0.4, 12 / rMin)), CW = Math.max(4, Math.round((X1 - X0) * s)), CH = Math.max(4, Math.round((Y1 - Y0) * s));
+    fcan.width = CW; fcan.height = CH; fctx.drawImage(video, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, CW, CH);
+    const d = fctx.getImageData(0, 0, CW, CH).data;
+    const COS = [], SIN = []; for (let k = 0; k < 24; k++) { COS.push(Math.cos(k * Math.PI / 12)); SIN.push(Math.sin(k * Math.PI / 12)); }
+    const at = (x, y) => { const X = Math.round(x), Y = Math.round(y); return X < 0 || Y < 0 || X >= CW || Y >= CH ? -1 : (Y * CW + X) * 4; };
+    const ring = (cx, cy, r, out) => { for (let k = 0; k < 24; k++) { const i = at(cx + COS[k] * r, cy + SIN[k] * r); if (i < 0) return false; out.push(i); } return true; };
+    const dist = (i, c) => Math.hypot(d[i] - c[0], d[i + 1] - c[1], d[i + 2] - c[2]);
+    let best = null;
+    const step = Math.max(1, rMin * s * 0.12);
+    for (let cy = (ya - Y0) * s; cy <= (yb - Y0) * s + 0.01; cy += step) for (let cx = (xa - X0) * s; cx <= (xb - X0) * s + 0.01; cx += step) {
+      for (let r = rMin * s; r <= rMax * s; r *= 1.06) {
+        const inn = [], out = [];
+        if (!ring(cx, cy, r * 0.85, inn) || !ring(cx, cy, r * 0.94, inn) || !ring(cx, cy, r * 1.25, out) || !ring(cx, cy, r * 1.4, out)) continue;
+        const med = a => [0, 1, 2].map(j => { const v = a.map(i => d[i + j]).sort((x, y) => x - y); return v[v.length >> 1]; });
+        const mi = med(inn), mo = med(out);
+        const same = inn.filter(i => dist(i, mi) < 45).length / inn.length;
+        if (same < 0.72) continue;
+        const outSame = out.filter(i => dist(i, mi) < 45).length / out.length, gap = Math.hypot(mi[0] - mo[0], mi[1] - mo[1], mi[2] - mo[2]);
+        if (outSame > 0.3 || gap < 40) continue;
+        let g = 0, t = 0;
+        for (let y = -0.6; y <= 0.6; y += 0.15) for (let x = -0.6; x <= 0.6; x += 0.15) { if (x * x + y * y > 0.36) continue; const i = at(cx + x * r, cy + y * r); if (i < 0) continue; t++; if (dist(i, mi) > 70) g++; }
+        if (!t || g / t < 0.06 || g / t > 0.9) continue;
+        const sc = same - outSame + gap / 400;
+        if (!best || sc > best.sc) best = { sc, cx: X0 + cx / s, cy: Y0 + cy / s, r: r / s, col: mi };
+      }
+    }
+    return best;
+  }
+  // la lettre d'une pastille, lue seule : le disque devient blanc, la lettre noire
+  async function readBadge(dsc, w) {
+    // lettre d'environ 20 px de haut : Tesseract lit mal les très grosses lettres grasses
+    const N = 40, c = mk(N, N), g = c.getContext('2d', { willReadFrequently: true }), side = dsc.r * 1.7;
+    g.drawImage(video, dsc.cx - side / 2, dsc.cy - side / 2, side, side, 0, 0, N, N);
+    const im = g.getImageData(0, 0, N, N), d = im.data, col = dsc.col;
+    // seul l'intérieur du disque compte : ce qui l'entoure reste blanc
+    for (let i = 0, k = 0; i < d.length; i += 4, k++) { const x = k % N - N / 2 + 0.5, y = Math.floor(k / N) - N / 2 + 0.5, inside = Math.hypot(x, y) < N / 1.7 * 0.92; const far = inside && Math.hypot(d[i] - col[0], d[i + 1] - col[1], d[i + 2] - col[2]) > 70; d[i] = d[i + 1] = d[i + 2] = far ? 0 : 255; }
+    g.putImageData(im, 0, 0);
+    const big = mk(N + 40, N + 40), gb = big.getContext('2d'); gb.fillStyle = '#fff'; gb.fillRect(0, 0, N + 40, N + 40); gb.drawImage(c, 20, 20);
+    try {
+      await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'DBGPSTNU' });
+      let r = await w.recognize(big);
+      if (!String(r.data.text || '').trim()) { await w.setParameters({ tessedit_pageseg_mode: '10' }); r = await w.recognize(big); }
+      return String(r.data.text || '').replace(/\s/g, '').toUpperCase();
+    } catch (e) { return ''; } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
+  }
   function findDealerShape(f, cardH, avoid) {
     const vw = video.videoWidth, vh = video.videoHeight, W = 800, H = Math.max(1, Math.round(vh * W / vw)), sc = vw / W, fh = f.bottom - f.top;
     fcan.width = W; fcan.height = H; fctx.drawImage(video, 0, 0, W, H);
@@ -2378,6 +2443,19 @@ function mountScreenReader(host, api) {
       return t >= 24 && n / t <= 0.2;
     };
     let best = null;
+    // un chiffre « 0 » est un anneau : son centre sombre est le fond qui l'entoure (même couleur, et pas plus sombre) ;
+    // la lettre d'un jeton est de l'encre, nettement plus sombre que le fond même quand le tapis est gris foncé
+    const hole = (c, dark) => {
+      const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2, ry = (c.y1 - c.y0 + 1) / 2;
+      const L = i => d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+      let a = [0, 0, 0], n = 0, o = [0, 0, 0], m = 0; const ls = [];
+      for (let y = Math.round(cy - ry * 0.5); y <= cy + ry * 0.5; y++) for (let x = Math.round(cx - rx * 0.5); x <= cx + rx * 0.5; x++) { const i = y * W + x; if (x < 0 || y < 0 || x >= W || y >= H || !dark(i)) continue; a[0] += d[i * 4]; a[1] += d[i * 4 + 1]; a[2] += d[i * 4 + 2]; n++; ls.push(L(i)); }
+      for (let k = 0; k < 24; k++) { const t = k * Math.PI / 12, x = Math.round(cx + Math.cos(t) * rx * 1.35), y = Math.round(cy + Math.sin(t) * ry * 1.35); if (x < 0 || y < 0 || x >= W || y >= H) continue; const i = y * W + x; o[0] += d[i * 4]; o[1] += d[i * 4 + 1]; o[2] += d[i * 4 + 2]; m++; }
+      if (!n || !m) return false;
+      ls.sort((p, q) => p - q);
+      const oL = o[0] / m * 0.3 + o[1] / m * 0.59 + o[2] / m * 0.11;
+      return Math.hypot(a[0] / n - o[0] / m, a[1] / n - o[1] / m, a[2] / n - o[2] / m) < 45 && ls[Math.floor(ls.length * 0.2)] > oL - 18;
+    };
     // fermeture : bouche les traits fins qui coupent un jeton en deux (un mot écrit en travers, comme « DEALER »)
     const close = (src, r) => {
       const a = new Uint8Array(W * H), b = new Uint8Array(W * H);
@@ -2406,6 +2484,8 @@ function mountScreenReader(host, api) {
       const dr = tot ? dark / tot : 0;
       if (dr < 0.06 || dr > 0.6) return;
       if (!round(c, i => mk2[i])) return;
+      // posé seul (pas un chiffre au milieu d'un montant) et une vraie lettre au centre (pas le trou d'un « 0 »)
+      if (!alone(c, i => m[i]) || hole(c, i => lum(i) < dth)) return;
       const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
       if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
     });
@@ -2433,6 +2513,29 @@ function mountScreenReader(host, api) {
       if (lr < 0.08 || lr > 0.5) return;
       const score = -Math.abs(lr - 0.25);
       if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
+    });
+    if (best) return best;
+    // jeton gris ou semi-transparent, plus sombre qu'un jeton blanc : nettement plus clair que le tapis, peu coloré,
+    // avec une lettre sombre ; à confirmer en lisant sa lettre (relaxed)
+    const m3 = new Uint8Array(W * H), lim = Math.max(0.5, felt[2] + 0.25);
+    for (let i = 0; i < W * H; i++) { const q = Q[i]; m3[i] = q[2] > lim && q[1] < 0.35 ? 1 : 0; }
+    components(m3, W, H).forEach(c => {
+      const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
+      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
+      if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
+      if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
+      const fill = c.n * sc * sc / (w * h);
+      if (fill < 0.45 || fill > 0.88) return;
+      const lum = i => d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+      let ls = 0, ln = 0; for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (m3[y * W + x]) { ls += lum(y * W + x); ln++; }
+      const dth = (ln ? ls / ln : 200) * 0.6;
+      let dark = 0, tot = 0;
+      for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; if (lum(y * W + x) < dth) dark++; }
+      const dr = tot ? dark / tot : 0;
+      if (dr < 0.06 || dr > 0.6) return;
+      if (!round(c, i => m3[i]) || !alone(c, i => m3[i]) || hole(c, i => lum(i) < dth)) return;
+      const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
+      if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h, relaxed: true };
     });
     return best;
   }
@@ -2496,9 +2599,44 @@ function mountScreenReader(host, api) {
         if (q[1] >= 0.25 && q[2] >= 0.15) { const bI = Math.floor(q[0] / 10) % 36; bins[bI]++; sums[bI] += q[0]; rgb[bI][0] += d[i]; rgb[bI][1] += d[i + 1]; rgb[bI][2] += d[i + 2]; }
       }
       let bi = 0; bins.forEach((v, i) => { if (v > bins[bi]) bi = i; });
-      if (!bins[bi]) throw new Error('Je ne trouve pas le tapis de la table. Partage la fenêtre où la table est affichée en entier.');
-      const feltCol = rgb[bi].map(v => Math.round(v / bins[bi]));
-      const hue = sums[bi] / bins[bi], f = findFelt(hue);
+      let hue = bins[bi] ? sums[bi] / bins[bi] : 0, f = bins[bi] ? findFelt(hue) : null;
+      // écran entier : la couleur dominante au centre peut être le fond d'écran (il touche les bords) ; on essaie alors
+      // les autres couleurs de toute l'image et on garde une zone qui ne touche pas les bords et qui contient des cartes
+      const edges = ff => [ff.left <= vw * 0.01, ff.top <= vh * 0.01, ff.right >= vw * 0.99, ff.bottom >= vh * 0.99].filter(Boolean).length;
+      if (bins[bi] && (!f || edges(f) >= 3)) {
+        const all = new Array(36).fill(0), asum = new Array(36).fill(0), argb = Array.from({ length: 36 }, () => [0, 0, 0]);
+        for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); if (q[1] >= 0.25 && q[2] >= 0.15) { const k = Math.floor(q[0] / 10) % 36; all[k]++; asum[k] += q[0]; argb[k][0] += d[i * 4]; argb[k][1] += d[i * 4 + 1]; argb[k][2] += d[i * 4 + 2]; } }
+        const order = all.map((v, i) => [v, i]).filter(a => a[0] > W * H * 0.02).sort((a, b) => b[0] - a[0]).map(a => a[1]);
+        const tried = [bi];
+        for (const i of order) {
+          if (tried.some(j => Math.min(Math.abs(i - j), 36 - Math.abs(i - j)) <= 1)) continue;
+          tried.push(i);
+          const h2 = asum[i] / all[i], f2 = findFelt(h2);
+          if (!f2 || edges(f2) >= 3 || whiteCards(f2).filter(c => c.ar >= 0.5 && c.ar <= 1.8).length < 2) continue;
+          bi = i; hue = h2; f = f2; bins[i] = all[i]; rgb[i] = argb[i];
+          break;
+        }
+      }
+      let feltCol = bins[bi] ? rgb[bi].map(v => Math.round(v / bins[bi])) : [0, 0, 0];
+      // tapis gris ou noir (sans couleur) : le niveau de gris le plus présent au centre, hors faces blanches et noir pur ;
+      // gardé s'il forme une zone qui ne touche pas les bords et qui contient des cartes
+      if (!f || edges(f) >= 3) {
+        const gb = new Array(32).fill(0), gs = Array.from({ length: 32 }, () => [0, 0, 0]);
+        for (let y = Math.round(H * 0.25); y < H * 0.75; y++) for (let x = Math.round(W * 0.25); x < W * 0.75; x++) {
+          const i = (y * W + x) * 4, q = hsv(d[i], d[i + 1], d[i + 2]);
+          if (q[1] < 0.25 && q[2] >= 0.1 && q[2] <= 0.75) { const k = Math.min(31, Math.floor(q[2] * 32)); gb[k]++; gs[k][0] += d[i]; gs[k][1] += d[i + 1]; gs[k][2] += d[i + 2]; }
+        }
+        const gOrder = gb.map((v, i) => [v, i]).filter(a => a[0] > W * H * 0.25 * 0.08).sort((a, b) => b[0] - a[0]).slice(0, 3);
+        grey: for (const [n, i] of gOrder) {
+          const g = gs[i].map(v => Math.round(v / n));
+          for (const t of [40, 22]) {
+            const f2 = findFelt({ g, t });
+            if (!f2 || edges(f2) >= 3 || whiteCards(f2).filter(c => c.ar >= 0.5 && c.ar <= 1.8).length < 2) continue;
+            f = f2; hue = { g, t }; feltCol = g;
+            break grey;
+          }
+        }
+      }
       if (!f) throw new Error('Je ne trouve pas le tapis de la table. Partage la fenêtre où la table est affichée en entier.');
       const fh = f.bottom - f.top, L = { k: fh / 1000, cx: (f.left + f.right) / 2, top: f.top, left: f.left, right: f.right, bottom: f.bottom };
       const U = (x, y, w, h) => toU(L, x, y, w, h);
@@ -2522,7 +2660,7 @@ function mountScreenReader(host, api) {
       const backsOf = () => components(m, W2, H2, d).map(c => ({ x0: c.x0 * sc2, y0: c.y0 * sc2, x1: (c.x1 + 1) * sc2, y1: (c.y1 + 1) * sc2, n: c.n * sc2 * sc2, col: [c.r / c.n, c.g / c.n, c.b / c.n] }))
         .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2; return h > cardH * 0.35 && h < cardH * 1.3 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > f.left && cx < f.right && cy > f.top && cy < f.bottom && !(cx > heroBox[0] && cx < heroBox[2] && cy > heroBox[1] && cy < heroBox[3]) && !inBoard({ cx, cy }); })
         .sort((a, b) => a.x0 - b.x0);
-      for (let i = 0; i < W2 * H2; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = q[1] >= 0.35 && q[2] >= 0.25 && hueDist(q[0], hue) > 30 ? 1 : 0; }
+      for (let i = 0; i < W2 * H2; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = q[1] >= 0.35 && q[2] >= 0.25 && (typeof hue === 'object' || hueDist(q[0], hue) > 30) ? 1 : 0; }
       let backs = backsOf();
       if (!backs.length) {
         // dos de cartes sans couleur vive (gris, noirs) : gris franchement différents du tapis
@@ -2543,6 +2681,9 @@ function mountScreenReader(host, api) {
       const rs = Math.min(2.5, 2200 / (RX1 - RX0)), cw = Math.round((RX1 - RX0) * rs), ch = Math.round((RY1 - RY0) * rs);
       const oc = mk(cw, ch), ox = oc.getContext('2d', { willReadFrequently: true });
       ox.drawImage(video, RX0, RY0, RX1 - RX0, RY1 - RY0, 0, 0, cw, ch);
+      // les cartes sont cachées (couleur du tapis) : leurs valeurs ne doivent pas se mêler aux montants voisins (« 8 10 1 500 »)
+      ox.fillStyle = 'rgb(' + feltCol.join(',') + ')';
+      (hero || []).concat(board || []).forEach(bx => ox.fillRect((bx[0] - RX0) * rs - 2, (bx[1] - RY0) * rs - 2, bx[2] * rs + 4, bx[3] * rs + 4));
       const oc2 = mk(cw, ch), ox2 = oc2.getContext('2d');
       const im = ox.getImageData(0, 0, cw, ch);
       // texte blanc seul ; les grandes plages blanches (page claire autour de la table, faces des cartes) restent en fond
@@ -2602,18 +2743,23 @@ function mountScreenReader(host, api) {
       const numTok = x => isNum(x.t.replace(/\s/g, ''));
       const zoneAround = (a, b, padL, padR) => { const h = Math.max(a.h, b.h); return [Math.min(a.x0, b.x0) - h * padL, Math.min(a.y0, b.y0) - h * 0.35, Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) + h * (padL + padR), Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0) + h * 0.7]; };
       const amt = {}, found = [];
-      const potW = toks.find(x => /^pot$/i.test(x.t));
+      const potW = toks.find(x => /^(pot|bote|piatto)$/i.test(x.t));
       if (potW) {
         const n = potW.line.toks.find(x => numTok(x) && x.x0 > potW.x0 && x.x0 - potW.x1 < potW.h * 8) || toks.find(x => numTok(x) && x.y0 > potW.y0 && x.y0 - potW.y1 < potW.h * 2.5 && x.x1 > potW.x0 - potW.h * 3 && x.x0 < potW.x1 + potW.h * 3);
         if (n) { amt.pot = U.apply(null, zoneAround(potW, n, 0.3, 3)); found.push('pot'); }
       }
-      const callW = toks.find(x => /^(suivre|payer|call|caller|suivi)/i.test(x.t));
+      const callW = toks.find(x => /^(suivre|payer|call|caller|suivi|igualar|pagar|chiama|mitgehen)/i.test(x.t));
       if (callW) {
         const n = callW.line.toks.find(x => numTok(x) && x.x0 > callW.x0 && x.x0 - callW.x1 < callW.h * 4);
         amt.call = U.apply(null, zoneAround(callW, n || callW, 1, 4)); found.push('mise à payer');
       }
       let head = null;
-      const blindW = toks.find(x => /^blind/i.test(x.t)) || toks.find(x => /\d\s*\/\s*\d/.test(x.t) && !/joueur/i.test(x.line.toks.map(o => o.t).join(' ')));
+      // « Blindes 10/20 » (le B est parfois perdu : « LINDES »), sinon un « 10/20 » qui ne suit pas « Joueurs » ou « Players »
+      const afterPlayers = x => { const lt = x.line.toks, pv = lt[lt.indexOf(x) - 1]; return !!pv && /jou|play|seat|si[eè]g|tabl/i.test(pv.t); };
+      // en tout petit, la barre disparaît (« 10 20 ») : deux nombres dans un rapport de blindes, hors du tapis
+      const outFelt = x => x.y1 < f.top || x.y0 > f.bottom || x.x1 < f.left || x.x0 > f.right;
+      const pairBlind = x => { const m = /^(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)$/.exec(x.t); if (!m) return false; const a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.')); return a > 0 && b / a >= 1.5 && b / a <= 3; };
+      const blindW = toks.find(x => /^[b8]?l[i1l]nd(e?s)?$/i.test(x.t) || /^blind/i.test(x.t) || /^(stakes?|ciegas|cegas)$/i.test(x.t)) || toks.find(x => /\d\s*\/\s*[$€£]?\s*\d/.test(x.t) && !afterPlayers(x)) || toks.find(x => pairBlind(x) && outFelt(x) && !afterPlayers(x));
       if (blindW) {
         const lt = blindW.line.toks;
         let li = lt.indexOf(blindW);
@@ -2623,7 +2769,11 @@ function mountScreenReader(host, api) {
       }
       const near = x => { const dx = Math.max(heroBox[0] - x.x1, 0, x.x0 - heroBox[2]), dy = Math.max(heroBox[1] - x.y1, 0, x.y0 - heroBox[3]); return (dx > 0 || dy > 0) && Math.hypot(dx, dy) < cardH * 1.6; };
       const used = [potW, callW, blindW].filter(Boolean).map(x => x.line);
-      const stackT = !hero ? null : toks.filter(x => numTok(x) && near(x) && used.indexOf(x.line) < 0).sort((a, b) => (parseAmount(b.t) || 0) - (parseAmount(a.t) || 0))[0];
+      // un tapis en gros chiffres gras est parfois mal lu sur toute la table (« B88 » pour « 1 500 ») : il compte quand même
+      // pour placer la zone, que la lecture en continu (montant recadré seul) lit correctement
+      const numLike = x => numTok(x) || (/^[\dBOSlI][\dBOSlI.,\s]*$/.test(x.t) && (x.t.match(/\d/g) || []).length >= 2);
+      const amtLike = x => parseAmount(x.t.replace(/B/g, '8').replace(/[Oo]/g, '0').replace(/S/g, '5').replace(/[lI]/g, '1')) || 0;
+      const stackT = !hero ? null : toks.filter(x => numLike(x) && near(x) && used.indexOf(x.line) < 0).sort((a, b) => amtLike(b) - amtLike(a))[0];
       if (stackT) {
         const z = zoneAround(stackT, stackT, 1.5, 1.5);
         if (stackT.x0 >= heroBox[2] && z[0] < heroBox[2] + 2) { z[2] -= heroBox[2] + 2 - z[0]; z[0] = heroBox[2] + 2; }
@@ -2642,26 +2792,78 @@ function mountScreenReader(host, api) {
         for (let i = 0; i < N * N; i++) { const q = hsv(dd[i * 4], dd[i * 4 + 1], dd[i * 4 + 2]); if (q[2] > 0.7 && (q[1] < 0.3 || (q[0] >= 35 && q[0] <= 65))) n++; }
         return n / (N * N) >= 0.3;
       };
-      const dW = toks.find(x => x.t === 'D' && x.cy > f.top && x.cy < f.bottom + fh * 0.05 && isolated(x) && onDisc(x));
-      if (window.__tfDebug) window.__tfDebug.push({ why: 'btn', d: toks.filter(x => x.t === 'D').map(x => [Math.round(x.x0), Math.round(x.y0), Math.round(x.h), isolated(x), onDisc(x)]), ok: !!dW });
-      if (dW) {
-        const side = Math.max(dW.x1 - dW.x0, dW.h) * 1.8, bx = (dW.x0 + dW.x1) / 2 - side / 2, by = dW.cy - side / 2;
-        const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
-        if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t }; found.push('bouton du donneur'); }
+      const inFelt = x => x.cy > f.top && x.cy < f.bottom + fh * 0.05 && x.x1 > f.left - fh * 0.05 && x.x0 < f.right + fh * 0.05;
+      const numNear = x => x.line.toks.some(o => o !== x && numTok(o) && Math.max(o.x0 - x.x1, x.x0 - o.x1) < x.h * 0.8);
+      // disque autour d'un mot court (la pastille entière a souvent été lue comme un mot)
+      const discOn = x => { const w0 = x.x1 - x.x0, m = Math.max(w0, x.h); return discSearch(x.x0 + w0 * 0.3, x.y0 + x.h * 0.3, x.x1 - w0 * 0.3, x.y1 - x.h * 0.3, m * 0.3, m * 0.9); };
+      const areaPx = (f.right - f.left + vw * 0.06) * (f.bottom - f.top + vh * 0.1);
+      const markOf = (x, dsc) => { const side = dsc ? dsc.r * 2.3 : Math.max(x.x1 - x.x0, x.h) * 1.8, cx = dsc ? dsc.cx : (x.x0 + x.x1) / 2, cy = dsc ? dsc.cy : x.cy, bx = cx - side / 2, by = cy - side / 2, c = captureButton([bx / vw, by / vh, side / vw, side / vh], areaPx); return c ? { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t, at: [cx, cy] } : null; };
+      // un vrai « D » (seul ou dans son rond) est à peu près carré ; « 10 » lu « D » sur un jeton de mise est bien plus large
+      const sqD = x => x.x1 - x.x0 <= x.h * 1.3;
+      let dW = toks.find(x => x.t === 'D' && sqD(x) && inFelt(x) && isolated(x) && onDisc(x)), dD = null;
+      // sinon une pastille « D » (ou « BTN », « DEALER ») collée au nom, éventuellement lue « 0 » ou « O »
+      if (!dW) for (const x of toks) {
+        if (!inFelt(x)) continue;
+        const sq = Math.abs((x.x1 - x.x0) - x.h) < x.h * 0.45;
+        if (!((/^D$/i.test(x.t) && sqD(x)) || /^(DEALER|BTN|BU)$/i.test(x.t) || (/^[0OoQ©@]$/.test(x.t) && sq && !numNear(x)))) continue;
+        const dsc = discOn(x); if (dsc) { dW = x; dD = dsc; break; }
       }
+      if (dW) { btn = markOf(dW, dD); if (btn) found.push('bouton du donneur'); }
+      // pastilles de petite et grosse blinde à côté des joueurs (PB / GB, SB / BB) : elles donnent aussi ta position
+      // (seulement de vraies pastilles rondes : un « BB » écrit après un tapis, « 12,5 BB », ne compte pas)
+      const blindOf = re => { for (const x of toks.filter(o => re.test(o.t) && inFelt(o) && !numNear(o)).sort((a, b) => b.h - a.h)) { const dsc = discOn(x); if (dsc) return markOf(x, dsc); } return null; };
+      // lettres de pastille parfois mal lues en petit : « cB », « 6B », « G8 » pour GB, « P8 » pour PB
+      let sbB = blindOf(/^(PB|SB|P8|S8)$/i), bbB = blindOf(/^(GB|BB|CB|6B|G8|B8)$/i);
       if (!btn) {
         // pas de « D » lisible : on cherche le jeton par sa forme, en évitant les cartes et les sièges
         const avoid = [heroBox].concat(board ? board.map(b => [b[0], b[1], b[0] + b[2], b[1] + b[3]]) : [], seats.map(sg => [sg.x0, sg.y0, sg.x1, sg.y1]));
-        const ds = findDealerShape(f, cardH, avoid);
+        let ds = findDealerShape(f, cardH, avoid);
         if (window.__tfDebug) window.__tfDebug.push({ why: 'btn-forme', ds: ds && [ds.x, ds.y, ds.w, ds.h].map(Math.round) });
+        // jeton gris trouvé par une recherche plus large : il faut que sa lettre soit bien un « D »
+        if (ds && ds.relaxed) {
+          const dsc = discSearch(ds.x + ds.w * 0.4, ds.y + ds.h * 0.4, ds.x + ds.w * 0.6, ds.y + ds.h * 0.6, Math.max(ds.w, ds.h) * 0.35, Math.max(ds.w, ds.h) * 0.75);
+          let t = '';
+          if (dsc) {
+            while (ocrBusy) await new Promise(r => setTimeout(r, 100));
+            ocrBusy = true;
+            try { t = await readBadge(dsc, await ocrWorker()); } catch (e) { t = ''; } finally { ocrBusy = false; }
+          }
+          if (!/^D/.test(t)) ds = null;
+        }
         if (ds) {
           const pad = ds.w * 0.15, bx = ds.x - pad, by = ds.y - pad, side = Math.max(ds.w, ds.h) + pad * 2;
-          const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
+          const c = captureButton([bx / vw, by / vh, side / vw, side / vh], areaPx);
           if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t }; found.push('bouton du donneur'); }
         }
       }
+      // toujours pas de bouton : une pastille juste à côté d'un nom (style « Boris (D) »), dont on lit la lettre seule
+      if (!btn) {
+        const words = toks.filter(x => /[A-Za-zÀ-ÿ]{2,}/.test(x.t) && inFelt(x) && x.h < cardH * 0.45 && !(x.cy > heroBox[1] && x.cy < heroBox[3] && x.x1 > heroBox[0] && x.x0 < heroBox[2])).slice(0, 30);
+        const discs = [];
+        words.forEach(x => [1, -1].forEach(sd => {
+          const h = x.h, a = sd > 0 ? x.x1 + h * 0.25 : x.x0 - h * 2.8, bnd = sd > 0 ? x.x1 + h * 2.8 : x.x0 - h * 0.25;
+          const dsc = discSearch(a, x.cy - h * 0.6, bnd, x.cy + h * 0.6, h * 0.45, h * 1.4);
+          if (dsc && !discs.some(o => Math.hypot(o.cx - dsc.cx, o.cy - dsc.cy) < Math.max(o.r, dsc.r))) discs.push(Object.assign(dsc, { w: x }));
+        }));
+        if (discs.length) {
+          while (ocrBusy) await new Promise(r => setTimeout(r, 100));
+          ocrBusy = true;
+          try {
+            const w = await ocrWorker();
+            for (const dsc of discs.sort((a, b) => b.sc - a.sc).slice(0, 6)) {
+              const t = await readBadge(dsc, w);
+              const x = { x0: dsc.cx - dsc.r, x1: dsc.cx + dsc.r, y0: dsc.cy - dsc.r, y1: dsc.cy + dsc.r, cy: dsc.cy, h: dsc.r * 2 };
+              if (!btn && /^(D|BTN|BU)$/.test(t)) { btn = markOf(x, dsc); if (btn) found.push('bouton du donneur'); }
+              else if (!sbB && /^(PB|SB)$/.test(t)) sbB = markOf(x, dsc);
+              else if (!bbB && /^(GB|BB)$/.test(t)) bbB = markOf(x, dsc);
+              if (window.__tfDebug) window.__tfDebug.push({ why: 'pastille', t, at: [dsc.cx, dsc.cy, dsc.r].map(Math.round), pres: dsc.w.t });
+            }
+          } catch (e) { /* lecture impossible : on garde ce qu'on a */ } finally { ocrBusy = false; }
+        }
+      }
+      if (sbB || bbB) found.push(sbB && bbB ? 'petite et grosse blinde' : sbB ? 'petite blinde' : 'grosse blinde');
       const p = P();
-      p.auto = { kind: 'gen', label: 'détectée', H: 1000, hue, heroManual: false, cards: (hero ? hero.map(b => U.apply(null, b)) : [null, null]).concat(board ? board.map(b => U.apply(null, b)) : [null, null, null, null, null]), amt, head, seats: seats.map(sg => U(sg.x0 - (sg.x1 - sg.x0) * 0.1, sg.y0 - (sg.y1 - sg.y0) * 0.1, (sg.x1 - sg.x0) * 1.2, (sg.y1 - sg.y0) * 1.2)), back, felt: feltCol, btn };
+      p.auto = { kind: 'gen', label: 'détectée', H: 1000, hue, heroManual: false, cards: (hero ? hero.map(b => U.apply(null, b)) : [null, null]).concat(board ? board.map(b => U.apply(null, b)) : [null, null, null, null, null]), amt, head, seats: seats.map(sg => U(sg.x0 - (sg.x1 - sg.x0) * 0.1, sg.y0 - (sg.y1 - sg.y0) * 0.1, (sg.x1 - sg.x0) * 1.2, (sg.y1 - sg.y0) * 1.2)), back, felt: feltCol, btn, sbB, bbB };
       p.seatIn = []; p.seatOut = {}; p.noPreset = true;
       layout = null; lastSig = ''; skip.clear(); save();
       const miss = [];
@@ -2669,8 +2871,10 @@ function mountScreenReader(host, api) {
       if (!amt.call) miss.push('la mise à payer (lance la détection quand c\'est à toi de jouer)');
       if (!amt.stack) miss.push('ton tapis');
       if (!head) miss.push('les blindes');
-      if (!btn) miss.push('le bouton du donneur');
+      if (!btn && !sbB && !bbB) miss.push('le bouton du donneur');
       if (!seats.length) miss.push('les adversaires (lance la détection quand ils ont encore leurs cartes)');
+      lastDetect = { felt: [f.left, f.top, f.right, f.bottom].map(Math.round), cardH: Math.round(cardH), cards: comps.length, words: toks.map(x => x.t).join(' ').slice(0, 600) };
+      if (window.__tfDebug) window.__tfDebug.push(Object.assign({ why: 'mots', toks: toks.map(x => x.t + '@' + Math.round(x.x0) + ',' + Math.round(x.y0) + ',' + Math.round(x.h)).join(' ') }, lastDetect));
       detectMsg = 'Table détectée : ' + (hero ? 'tes cartes' : 'pas encore tes cartes (elles seront repérées dès que tu en auras)') + (board ? ', le tableau' : '') + (found.length ? ', ' + found.join(', ') : '') + (seats.length ? ', ' + seats.length + ' adversaire' + (seats.length > 1 ? 's' : '') : '') + '.' +
         (board ? '' : ' Le tableau sera repéré tout seul au premier flop.') + (miss.length ? ' Pas trouvé : ' + miss.join(', ') + '. Tu peux les placer avec les boutons ci-dessous, ou relancer la détection.' : ' Tout est en place.');
     } catch (e) {
@@ -2752,8 +2956,8 @@ function mountScreenReader(host, api) {
     return { v, bright: bright / (SCR_W * SCR_H), r };
   }
   // prépare un montant pour l'OCR : agrandi, binarisé, texte noir sur fond blanc
-  function ocrPrep(z) {
-    const r = px(z), H = 48, W = Math.max(16, Math.min(900, Math.round(r.sw * H / r.sh)));
+  function ocrPrep(z, H0) {
+    const r = px(z), H = H0 || 48, W = Math.max(16, Math.min(900, Math.round(r.sw * H / r.sh)));
     const c = mk(W + 24, H + 24), x = c.getContext('2d', { willReadFrequently: true });
     x.drawImage(video, r.sx, r.sy, r.sw, r.sh, 12, 12, W, H);
     const im = x.getImageData(0, 0, c.width, c.height), d = im.data, N = c.width * c.height, g = new Uint8Array(N), hist = new Array(256).fill(0);
@@ -2797,15 +3001,24 @@ function mountScreenReader(host, api) {
       const pr = preps[k];
       if (pr.empty) { if (k !== 'head') seen.amt[k] = null; ocrCache[k] = null; continue; }
       if (k === 'head') {
-        if (!ocrCache.head || ocrCache.head.sig !== pr.sig) { const ht = ocrText((await w.recognize(pr.c)).data.text); ocrCache.head = { sig: pr.sig, v: parseHead(ht) }; if (window.__tfDebug) window.__tfDebug.push({ why: 'head', t: ht }); }
+        if (!ocrCache.head || ocrCache.head.sig !== pr.sig) { const ht = ocrText((await w.recognize(pr.c)).data.text); ocrCache.head = { sig: pr.sig, v: parseHead(ht), t: ht }; if (window.__tfDebug) window.__tfDebug.push({ why: 'head', t: ht }); }
         const hv = ocrCache.head.v;
         if (hv.bb != null) seen.amt.bb = hv.bb;
         if (hv.n != null) seen.players = hv.n;
         continue;
       }
       if (ocrCache[k] && ocrCache[k].sig === pr.sig) { seen.amt[k] = ocrCache[k].v; continue; }
-      const raw = (await w.recognize(pr.c)).data.text, t = ocrText(raw);
-      const v = parseAmount(t);
+      let raw = (await w.recognize(pr.c)).data.text, t = ocrText(raw);
+      let v = parseAmount(t);
+      // montant en BB lu sans virgule (« 15 BB ») : la virgule de « 1,5 BB » est petite et se perd facilement ; on relit
+      // en plus grand et on garde la lecture avec virgule si elle a exactement les mêmes chiffres
+      if (v != null && v >= 10 && Number.isInteger(v) && /BB/i.test(t) && !/\d[.,]\d/.test(t)) {
+        const pr2 = ocrPrep(p.amt[k], 72);
+        if (!pr2.empty) {
+          const raw2 = (await w.recognize(pr2.c)).data.text, t2 = ocrText(raw2), v2 = parseAmount(t2);
+          if (v2 != null && !Number.isInteger(v2) && String(v2).replace(/\D/g, '') === String(v)) { raw = raw2; t = t2; v = v2; }
+        }
+      }
       if (window.__tfDebug) window.__tfDebug.push({ why: 'amt', k, raw: raw.trim(), t, v });
       seen.amt[k] = v != null ? v : t ? (k === 'call' ? 0 : '?') : null;
       seen.amtTxt[k] = t;
@@ -2816,7 +3029,7 @@ function mountScreenReader(host, api) {
   function grayFrame(s, area) {
     const Z = area || [0, 0, 1, 1];
     const vw = video.videoWidth, vh = video.videoHeight, FW = Math.round(Z[2] * vw * s), FH = Math.round(Z[3] * vh * s);
-    if (FW * FH > 700000 || FW < 4 || FH < 4) return null;
+    if (FW * FH > 1500000 || FW < 4 || FH < 4) return null;
     bcan.width = FW; bcan.height = FH;
     bctx.drawImage(video, Z[0] * vw, Z[1] * vh, Z[2] * vw, Z[3] * vh, 0, 0, FW, FH);
     const d = bctx.getImageData(0, 0, FW, FH).data, A = new Float32Array(FW * FH), B = new Float32Array(FW * FH);
@@ -2825,8 +3038,8 @@ function mountScreenReader(host, api) {
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) A[y * FW + x] = (B[Math.max(0, y - 1) * FW + x] + B[y * FW + x] + B[Math.min(FH - 1, y + 1) * FW + x]) / 3;
     return { F: A, FW, FH };
   }
-  function findButton() {
-    const p = P(), b = p.btn; if (!b) return null;
+  function findButton(b0) {
+    const p = P(), b = b0 || p.btn; if (!b) return null;
     const A = b.area || [0, 0, 1, 1];
     const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
     const { F, FW, FH } = g, tw = b.tw, th = b.th;
@@ -2875,28 +3088,39 @@ function mountScreenReader(host, api) {
     }
     return best >= 0.75 ? [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] : null;
   }
-  function captureButton(z) {
-    const tw = 14, s = tw / Math.max(1, z[2] * video.videoWidth), th = Math.max(4, Math.round(z[3] * video.videoHeight * s));
-    const g = grayFrame(s); if (!g) return null;
-    const x0 = Math.round(z[0] * g.FW), y0 = Math.round(z[1] * g.FH), t = [];
+  // modèle du bouton : 14 points de large, moins si la zone où on le cherchera est très grande par rapport à lui
+  // (écran entier, grand écran) ; il est lu sur un petit morceau de l'image, flouté comme pour la recherche
+  function captureButton(z, areaPx) {
+    const vw = video.videoWidth, vh = video.videoHeight, side = Math.max(1, z[2] * vw);
+    const tw = Math.max(8, Math.min(14, Math.floor(side * Math.sqrt(650000 / Math.max(1, areaPx || vw * vh)))));
+    const s = tw / side, th = Math.max(4, Math.round(z[3] * vh * s));
+    const A = [Math.max(0, z[0] - z[2]), Math.max(0, z[1] - z[3])]; A.push(Math.min(1 - A[0], z[2] * 3), Math.min(1 - A[1], z[3] * 3));
+    const g = grayFrame(s, A); if (!g) return null;
+    const x0 = Math.round((z[0] - A[0]) * vw * s), y0 = Math.round((z[1] - A[1]) * vh * s), t = [];
     for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) t.push(g.F[(y0 + j) * g.FW + x0 + i] || 0);
     const m = t.reduce((a, b) => a + b, 0) / t.length;
     return { r: z, tw, th, t: t.map(x => Math.round(x - m)) };
   }
   const center = z => [z[0] + z[2] / 2, z[1] + z[3] / 2];
-  function positionOf(btnAt) {
+  function positionOf(btnAt, sbAt, bbAt) {
     const p = P();
-    if (!btnAt || p.cards.length < 2 || !p.seats.length) return null;
+    if ((!btnAt && !sbAt && !bbAt) || p.cards.length < 2 || !p.cards[0] || !p.cards[1]) return null;
     const c0 = center(p.cards[0]), c1 = center(p.cards[1]), hero = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2];
     const asp = video.videoWidth / Math.max(1, video.videoHeight);
     const pts = [{ id: 'h', c: hero }].concat(p.seats.map((z, i) => ({ id: i, c: center(z) })));
-    let own = null, bd = 9;
-    pts.forEach(q => { const dd = Math.hypot((q.c[0] - btnAt[0]) * asp, q.c[1] - btnAt[1]); if (dd < bd) { bd = dd; own = q.id; } });
+    const ownerOf = at => { if (!at) return null; let own = null, bd = 9; pts.forEach(q => { const dd = Math.hypot((q.c[0] - at[0]) * asp, q.c[1] - at[1]); if (dd < bd) { bd = dd; own = q.id; } }); return own; };
+    const own = ownerOf(btnAt), so = ownerOf(sbAt), bo = ownerOf(bbAt);
     btnOwner = own;
     const all = pts.map(q => q.c), cx = all.reduce((a, q) => a + q[0], 0) / all.length, cy = all.reduce((a, q) => a + q[1], 0) / all.length;
-    const ring = pts.filter(q => q.id === 'h' || q.id === own || dealt.has(q.id))
+    const ring = pts.filter(q => q.id === 'h' || q.id === own || q.id === so || q.id === bo || dealt.has(q.id))
       .map(q => Object.assign({ a: Math.atan2(q.c[1] - cy, q.c[0] - cx) }, q)).sort((a, b) => a.a - b.a);
-    const n = ring.length, bi = ring.findIndex(q => q.id === own), hi = ring.findIndex(q => q.id === 'h');
+    const n = ring.length, hi = ring.findIndex(q => q.id === 'h');
+    // ta propre pastille de blinde suffit
+    if (so === 'h' && own !== 'h') return { pos: 'SB', n: n >= 2 ? n : null };
+    if (bo === 'h') return { pos: 'BB', n: n >= 2 ? n : null };
+    let bi = own != null ? ring.findIndex(q => q.id === own) : -1;
+    if (bi < 0 && so != null && so !== 'h') { const si = ring.findIndex(q => q.id === so); if (si >= 0) bi = n === 2 ? si : (si - 1 + n) % n; }
+    if (bi < 0 && bo != null) { const bj = ring.findIndex(q => q.id === bo); if (bj >= 0) bi = n === 2 ? (bj + 1) % n : (bj - 2 + n) % n; }
     if (n < 2 || bi < 0) return null;
     const k = (hi - bi + n) % n;
     if (n === 2) return { pos: k === 0 ? 'SB' : 'BB', n };
@@ -3336,7 +3560,8 @@ function mountScreenReader(host, api) {
       lastSig = ''; info();
     }).catch(() => { autoFail.set(key, symGen); }).finally(() => { autoBusy = false; });
   }
-  function drawOverlay(W, H) {
+  function drawOverlay(W, H, g) {
+    const vctx = g || view.getContext('2d');
     const p = P(), z0 = { cards: p.cards.slice(), seats: p.seats.slice() };
     if (drag && calib) { if (calib.kind === 'cards') z0.cards[calib.i] = drag; else if (calib.kind === 'seat') z0.seats.push(drag); }
     vctx.lineWidth = 2; vctx.font = '600 13px ' + getComputedStyle(document.body).fontFamily;
@@ -3353,6 +3578,44 @@ function mountScreenReader(host, api) {
     const bz = (drag && calib && calib.kind === 'btn') ? drag : null;
     if (bz) box2(bz, 'D', '#E5533B');
     if (seen.btnAt) { vctx.strokeStyle = '#E5533B'; vctx.beginPath(); vctx.arc(seen.btnAt[0] * W, seen.btnAt[1] * H, 14, 0, Math.PI * 2); vctx.stroke(); }
+    [['sbAt', 'PB', '#4C9BE5'], ['bbAt', 'GB', '#4C9BE5']].forEach(([k, l, col]) => { const a = seen[k]; if (!a || !p[k === 'sbAt' ? 'sbB' : 'bbB']) return; vctx.strokeStyle = col; vctx.fillStyle = col; vctx.beginPath(); vctx.arc(a[0] * W, a[1] * H, 12, 0, Math.PI * 2); vctx.stroke(); vctx.font = 'bold 11px sans-serif'; vctx.fillText(l, a[0] * W + 14, a[1] * H + 4); });
+  }
+  function diagnostic() {
+    if (!video.videoWidth) return;
+    const vw = video.videoWidth, vh = video.videoHeight, W = Math.min(1600, vw), H = Math.round(W * vh / vw), p = P(), pr = preset();
+    const cardsTxt = seen.cards.map((c, i) => (i < 2 ? 'main' : 'tableau') + ' ' + (i + 1) + ' : ' + (typeof c === 'number' ? cardLabel(c) : c === '?' ? '?' : '—')).join(', ');
+    const amtTxt = AMT_KEYS.map(k => AMT_FR[k] + ' ' + (p.amt[k] ? (seen.amtTxt[k] != null ? '« ' + seen.amtTxt[k] + ' » → ' : '') + (seen.amt[k] == null ? 'vide' : seen.amt[k]) : 'pas de zone')).join(' · ');
+    const L = [
+      'Table Finale · diagnostic de lecture · ' + new Date().toLocaleString('fr-FR'),
+      'Site : ' + mem.cur + ' · réglage : ' + (pr ? (pr.kind === 'pm' ? 'Poker Master' : 'table détectée') : 'zones placées à la main'),
+      'Image partagée : ' + vw + ' × ' + vh + ' px · écran ' + screen.width + ' × ' + screen.height + ' (×' + (window.devicePixelRatio || 1) + ') · ' + (navigator.userAgent.match(/(Firefox|Edg|OPR|Chrome|Safari)\/[\d.]+/) || [''])[0],
+      'Message : ' + msg.textContent,
+      'Cartes : ' + (cardsTxt || 'aucune zone'),
+      'Montants : ' + amtTxt,
+      'En-tête : ' + (ocrCache.head ? '« ' + ocrCache.head.t + ' »' : p.amt.head ? 'pas encore lu' : 'pas de zone') + ' · grosse blinde ' + (seen.amt.bb == null ? '—' : seen.amt.bb) + ' · joueurs ' + (seen.players || '—'),
+      'Bouton : ' + (!p.btn ? 'pas de modèle' : seen.btnAt ? 'trouvé' : 'pas trouvé sur cette image') + ' · petite blinde : ' + (!p.sbB ? '—' : seen.sbAt ? 'trouvée' : 'pas trouvée') + ' · grosse blinde : ' + (!p.bbB ? '—' : seen.bbAt ? 'trouvée' : 'pas trouvée') + ' · position lue : ' + (seen.pos ? RV_POS_FR[seen.pos] : '—'),
+      'Sièges : ' + (seen.seats.length ? seen.seats.map((r, i) => 'S' + (i + 1) + ' ' + (r === 1 ? 'en jeu' : r === 0 ? 'couché' : '?')).join(', ') : 'aucun'),
+      lastDetect ? 'Détection : tapis ' + lastDetect.felt.join(',') + ' · hauteur de carte ' + lastDetect.cardH + ' · ' + lastDetect.cards + ' cartes blanches · mots lus : ' + lastDetect.words : 'Détection : pas lancée'
+    ];
+    const c = mk(W, H), g = c.getContext('2d');
+    g.font = '13px ui-monospace, Menlo, Consolas, monospace';
+    const rows = [];
+    L.forEach(t => { let cur = ''; String(t).split(' ').forEach(wd => { const nx = cur ? cur + ' ' + wd : wd; if (g.measureText(nx).width > W - 24 && cur) { rows.push(cur); cur = '   ' + wd; } else cur = nx; }); rows.push(cur); });
+    c.height = H + rows.length * 18 + 24;
+    g.drawImage(video, 0, 0, W, H);
+    drawOverlay(W, H, g);
+    g.fillStyle = '#fff'; g.fillRect(0, H, W, c.height - H);
+    g.fillStyle = '#111'; g.font = '13px ui-monospace, Menlo, Consolas, monospace';
+    rows.forEach((t, i) => g.fillText(t, 12, H + 26 + i * 18));
+    c.toBlob(b => {
+      if (!b) return;
+      const a = document.createElement('a'), d = new Date();
+      a.href = URL.createObjectURL(b);
+      a.download = 'table-finale-diagnostic-' + d.toISOString().slice(0, 10) + '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0') + '.png';
+      document.body.appendChild(a); a.click(); a.remove();
+      later(() => URL.revokeObjectURL(a.href), 1500);
+      $('.scr-diag-msg', host).textContent = 'Diagnostic enregistré dans tes téléchargements. Il montre la fenêtre partagée : vérifie qu\'il n\'y a rien de privé avant de l\'envoyer.';
+    }, 'image/png');
   }
   function frame() {
     if (!host.isConnected) { stop(); return; }
@@ -3386,6 +3649,8 @@ function mountScreenReader(host, api) {
       if (window.__tfDebug && String(nb) !== String(seen.btnAt)) window.__tfDebug.push({ why: 'btnAt', at: nb && nb.map(v => +v.toFixed(3)), seats: P().seats.map(z => center(z).map(v => +v.toFixed(3))) });
       seen.btnAt = nb;
     }
+    if (p.sbB && (tick % 8 === 3 || seen.sbAt === undefined)) seen.sbAt = findButton(p.sbB);
+    if (p.bbB && (tick % 8 === 5 || seen.bbAt === undefined)) seen.bbAt = findButton(p.bbB);
     seen.cards = r.cards; seen.seats = r.seats;
     // cartes inconnues : lecture directe d'abord, une à une, même pendant qu'une question est ouverte
     const unk = r.cards.map((c, i) => (c === '?' ? i : -1)).filter(i => i >= 0 && r.smps[i]);
@@ -3411,7 +3676,8 @@ function mountScreenReader(host, api) {
       else if (r.unk && r.unk.kind !== 'card') askTeach(r.unk);
     }
     const pm = preset() && preset().kind === 'pm';
-    const posInfo = pm ? { pos: presetPos(seen.btnAt) } : positionOf(seen.btnAt);
+    const posInfo = pm ? { pos: presetPos(seen.btnAt) } : positionOf(seen.btnAt, p.sbB ? seen.sbAt : null, p.bbB ? seen.bbAt : null);
+    seen.pos = posInfo ? posInfo.pos : null;
     const out = {
       cards: r.cards.map(c => (typeof c === 'number' ? c : null)),
       amt: {}, opp: pm && layout ? countBacks(layout) : p.seats.length && r.seats.indexOf('?') < 0 ? r.seats.filter(s => s === 1).length : null,
@@ -3460,7 +3726,7 @@ function mountScreenReader(host, api) {
       if (calib.kind === 'cards') { a.cards[calib.i] = u; if (calib.i < 2) a.heroManual = true; if (calib.i < 6) { calib.i++; info(); } else finishCalib(); }
       else if (calib.kind === 'amt') { a.amt = a.amt || {}; a.amt[calib.key] = u; finishCalib(); }
       else if (calib.kind === 'seat') { (a.seats = a.seats || []).push(u); save(); info(); }
-      else { const c = captureButton(z); if (c) a.btn = { box: u, tw: c.tw, th: c.th, t: c.t }; seen.btnAt = null; finishCalib(); }
+      else { const c = captureButton(z, (layout.right - layout.left + vw * 0.06) * (layout.bottom - layout.top + vh * 0.1)); if (c) a.btn = { box: u, tw: c.tw, th: c.th, t: c.t }; seen.btnAt = null; finishCalib(); }
       layout = null;
       return;
     }
@@ -3512,6 +3778,7 @@ function mountScreenReader(host, api) {
     const menu = b.closest('details'); if (menu) menu.open = false;
     if (s === 'start') start();
     else if (s === 'stop') stop();
+    else if (s === 'diag') diagnostic();
     else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
     else if (s === 'none' && teach) { learnCard(-1, teach.smp); endTeach(); info(); }
     

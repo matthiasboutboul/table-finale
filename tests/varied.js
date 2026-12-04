@@ -49,6 +49,17 @@ const CASES = {
   bouton_rouge: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#5a5a5a', dealer: 'D', dealerStyle: 'red', want: ['Hijack', 'Bouton'] },
   bouton_rouge_plein: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#2a4fd0', dealer: 'D', dealerStyle: 'red2', want: ['Hijack', 'Bouton'] },
   bouton_dealer: { felt: '#22603a', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', dealerStyle: 'word', want: ['Hijack', 'Bouton'] },
+  // bouton gris semi-transparent (plus sombre qu'un jeton blanc), posé sur le tapis
+  bouton_gris: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', dealerStyle: 'grey', want: ['Hijack', 'Bouton'] },
+  // pastilles collées aux noms (D jaune, SB bleue, BB rouge), pas de jeton sur le tapis
+  pastilles: { felt: '#173a5e', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', badges: true, want: ['Hijack', 'Bouton'] },
+  // montants en euros (« 14,60 € », « Blindes 0,10 €/0,20 € ») puis en dollars (« $0.10/$0.20 »)
+  euros: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', cur: '€', want: ['Hijack', 'Bouton'] },
+  dollars: { felt: '#1f4f8f', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', cur: '$', want: ['Hijack', 'Bouton'] },
+  // tapis gris anthracite presque sans couleur, sur une page noire bleutée
+  anthracite: { felt: '#3a3d42', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', bg: '#15171b', want: ['Hijack', 'Bouton'] },
+  // tapis presque noir sur une page grise plus claire
+  noir: { felt: '#1f2023', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#2a4fd0', dealer: 'D', bg: '#4a4d52', want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -87,6 +98,9 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       const num = v => {
         const r = Math.round(v * (C.mult || 1));
         if (C.kfmt && r >= 1000) return (Math.round(r / 100) / 10).toString() + 'K';
+        // argent réel affiché en centimes : « 0,20 € » ou « $0.20 »
+        if (C.cur === '€') return (r / 100).toFixed(2).replace('.', ',') + ' €';
+        if (C.cur === '$') return '$' + (r / 100).toFixed(2);
         const n = String(r); return C.sep ? n.replace(/\B(?=(\d{3})+$)/g, C.sep) : n;
       };
       const amt = v => C.unit === 'bb' ? (Math.round(v / window.__t.bb * 10) / 10).toString().replace('.', ',') + ' BB' : num(v);
@@ -139,7 +153,19 @@ const C = CASES[process.argv[2] || 'vert_fr'];
           }
         });
         const [bx, by] = BTNS[t.btn];
-        if (C.dealerStyle === 'gold') { const g = x.createRadialGradient(bx - 4, by - 4, 2, bx, by, 14); g.addColorStop(0, '#ffe680'); g.addColorStop(1, '#c99a1a'); x.fillStyle = g; x.beginPath(); x.arc(bx, by, 14, 0, 7); x.fill(); x.strokeStyle = '#7a5a00'; x.lineWidth = 2; x.stroke(); x.lineWidth = 1; x.fillStyle = '#3a2a00'; x.font = 'bold 16px sans-serif'; x.fillText('D', bx - 5, by + 6); }
+        if (C.badges) {
+          // pastilles à droite du nom : bouton, petite blinde et grosse blinde (dans le sens des aiguilles d'une montre)
+          const n = SEATS.length, roles = { [t.btn]: ['D', '#f2c94c', '#222'], [(t.btn + 1) % (n + 1)]: ['SB', '#2d9cdb', '#fff'], [(t.btn + 2) % (n + 1)]: ['BB', '#eb5757', '#fff'] };
+          x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText('Toi', 724, 600);
+          Object.entries(roles).forEach(([k, [txt, bg, fg]]) => {
+            k = +k;
+            const [cx, cy] = k === n ? [724 + x.measureText('Toi').width + 16, 594] : (() => { x.font = '16px sans-serif'; return [SEATS[k][0] + 8 + x.measureText('Bot ' + (k + 1)).width + 15, SEATS[k][1] - 14]; })();
+            x.fillStyle = bg; x.beginPath(); x.arc(cx, cy, 10, 0, 7); x.fill();
+            x.fillStyle = fg; x.font = 'bold ' + (txt.length > 1 ? 9 : 12) + 'px Verdana, sans-serif'; x.textAlign = 'center'; x.fillText(txt, cx, cy + (txt.length > 1 ? 3 : 4)); x.textAlign = 'left';
+          });
+        }
+        else if (C.dealerStyle === 'grey') { x.fillStyle = 'rgba(205,215,210,0.62)'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#1a2a22'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5); }
+        else if (C.dealerStyle === 'gold') { const g = x.createRadialGradient(bx - 4, by - 4, 2, bx, by, 14); g.addColorStop(0, '#ffe680'); g.addColorStop(1, '#c99a1a'); x.fillStyle = g; x.beginPath(); x.arc(bx, by, 14, 0, 7); x.fill(); x.strokeStyle = '#7a5a00'; x.lineWidth = 2; x.stroke(); x.lineWidth = 1; x.fillStyle = '#3a2a00'; x.font = 'bold 16px sans-serif'; x.fillText('D', bx - 5, by + 6); }
         else if (C.dealerStyle === 'red') { x.fillStyle = '#d0202a'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(bx, by, 11, 0, 7); x.stroke(); x.lineWidth = 1; x.fillStyle = '#fff'; x.font = 'bold 14px sans-serif'; x.fillText('D', bx - 5, by + 5); }
         else if (C.dealerStyle === 'red2') { x.fillStyle = '#c8202a'; x.beginPath(); x.arc(bx, by, 14, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = 'bold 16px sans-serif'; x.fillText('D', bx - 5, by + 6); }
         else if (C.dealerStyle === 'word') { x.fillStyle = '#f4f4f4'; x.beginPath(); x.arc(bx, by, 16, 0, 7); x.fill(); x.fillStyle = '#111'; x.font = 'bold 8px sans-serif'; x.fillText('DEALER', bx - 15, by + 3); }
@@ -165,8 +191,12 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   await p.goto('file://' + path.resolve(__dirname, '..', 'index.html') + '#outils'); await p.waitForTimeout(400);
   await p.click('.scr-manage summary'); await p.click('[data-s=pnew]'); await p.waitForTimeout(200);
   await p.click('[data-s=start]'); await p.waitForTimeout(1200);
-  await p.click('[data-z=detect]'); await p.waitForTimeout(9000);
-  console.log('[' + process.argv[2] + '] détection :', (await p.textContent('.scr-msg')).slice(0, 220));
+  await p.click('[data-z=detect]');
+  // même attente qu'avant (9 s), en notant quand la détection a fini
+  const tDet = Date.now(); let detMs = null;
+  while (Date.now() - tDet < 9000) { await p.waitForTimeout(250); if (detMs === null && /détectée|Je ne trouve|échoué/.test(await p.textContent('.scr-msg'))) detMs = Date.now() - tDet; }
+  console.log('[' + process.argv[2] + '] détection' + (detMs !== null ? ' (' + (detMs / 1000).toFixed(1) + ' s)' : ' (pas finie en 9 s)') + ' :', (await p.textContent('.scr-msg')).slice(0, 220));
+  if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
   if (process.env.TF_OUT) await p.locator('.scr-view').screenshot({ path: path.join(process.env.TF_OUT, 'varied-' + process.argv[2] + '.png') });
   const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slots .pc')].map(e => e.getAttribute('aria-label')).join(', '), inp: Object.fromEntries([...document.querySelectorAll('.live [data-f]')].map(i => [i.dataset.f, i.value])), tags: [...document.querySelectorAll('.auto-tag')].map(e => e.textContent).join(' ') }));
   await p.evaluate(() => { window.__t.board = ['Ks', 'Qd', '4c']; window.__t.pot = 200; window.__t.call = 60; }); await p.waitForTimeout(12000);
