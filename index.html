@@ -1963,7 +1963,9 @@ function posFromOffset(k, n) {
 // « MAIN 2 | BLINDES 10 / 20 | JOUEURS 4 / 4 » -> { bb: 20, n: 4 }
 function parseHead(t) {
   const bm = /BLIND\w*\W*([\d][\d .,]*?)\s*\/\s*(\d[\d .,]*)/i.exec(t), jm = /JOUEUR\w*\W*(\d+)/i.exec(t);
-  return { bb: bm ? parseAmount(bm[2].trim()) : null, n: jm ? +jm[1] : null };
+  // sans le mot « Blindes » : le second nombre d'un « petite / grosse »
+  const am = bm ? null : /(\d[\d .,]*?)\s*\/\s*(\d[\d.,]*)/.exec(t);
+  return { bb: bm ? parseAmount(bm[2].trim()) : am ? parseAmount(am[2].trim()) : null, n: jm ? +jm[1] : null };
 }
 
 // lecture des montants : Tesseract.js, chargé à la demande depuis le CDN
@@ -1996,7 +1998,12 @@ function ocrWorker(slot) {
 }
 // corrige les confusions courantes dans les groupes qui contiennent des chiffres (O→0, l→1…)
 function ocrText(t) {
-  return String(t || '').trim().split(/\s+/).map(w => (/\d/.test(w) ? w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1') : w)).join(' ');
+  return String(t || '').trim().split(/\s+/).map(w => {
+    if (!/\d/.test(w)) return w;
+    // montant en BB collé : « 1,58B » ou « 1,588 » pour « 1,5 BB » (le premier B lu comme un 8)
+    w = w.replace(/^(\d+(?:[.,]\d+)?)(8B|B8|BB)$/i, '$1 BB').replace(/^(\d+(?:[.,]\d+)?)8B+$/i, '$1 BB').replace(/^(\d+[.,]\d)88$/, '$1 BB');
+    return w.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1');
+  }).join(' ');
 }
 function scrLoad() {
   let m = null;
@@ -2066,6 +2073,7 @@ function mountScreenReader(host, api) {
   const big = mk(8, 8);
   let stream = null, clockWin = window, loop = null, calib = null, drag = null, teach = null;
   let detectMsg = '', autoNote = '', autoBusy = false;
+  const lastSym = new Map();
   const autoFail = new Set();
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
   let dealt = new Set(), handKey = '', btnOwner = null, layout = null;
@@ -2188,6 +2196,30 @@ function mountScreenReader(host, api) {
     row.forEach((b, i) => { a.cards[2 + i] = toU(L, b[0], b[1], b[2], b[3]); });
     save(); layout = null; lastSig = '';
     return true;
+  }
+  // bouton du donneur repéré par sa forme : petit disque clair (blanc ou doré) avec une lettre sombre au centre
+  function findDealerShape(f, cardH, avoid) {
+    const vw = video.videoWidth, vh = video.videoHeight, W = 800, H = Math.max(1, Math.round(vh * W / vw)), sc = vw / W, fh = f.bottom - f.top;
+    fcan.width = W; fcan.height = H; fctx.drawImage(video, 0, 0, W, H);
+    const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = q[2] > 0.75 && (q[1] < 0.3 || (q[0] >= 35 && q[0] <= 65)) ? 1 : 0; }
+    let best = null;
+    components(m, W, H).forEach(c => {
+      const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
+      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
+      if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
+      if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
+      const fill = c.n * sc * sc / (w * h);
+      if (fill < 0.45 || fill > 0.88) return;
+      // une lettre sombre au centre du disque
+      let dark = 0, tot = 0;
+      for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; const i = (y * W + x) * 4; if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 < 110) dark++; }
+      const dr = tot ? dark / tot : 0;
+      if (dr < 0.06 || dr > 0.6) return;
+      const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
+      if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
+    });
+    return best;
   }
   // paires possibles pour tes deux cartes (des plus basses aux plus hautes) : deux cartes côte à côte,
   // même coupées en bas par un cadre, puis une seule tache plus large qu'une carte (deux cartes qui se chevauchent)
@@ -2361,6 +2393,16 @@ function mountScreenReader(host, api) {
         const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
         if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t }; found.push('bouton du donneur'); }
       }
+      if (!btn) {
+        // pas de « D » lisible : on cherche le jeton par sa forme, en évitant les cartes et les sièges
+        const avoid = [heroBox].concat(board ? board.map(b => [b[0], b[1], b[0] + b[2], b[1] + b[3]]) : [], seats.map(sg => [sg.x0, sg.y0, sg.x1, sg.y1]));
+        const ds = findDealerShape(f, cardH, avoid);
+        if (ds) {
+          const pad = ds.w * 0.15, bx = ds.x - pad, by = ds.y - pad, side = Math.max(ds.w, ds.h) + pad * 2;
+          const c = captureButton([bx / vw, by / vh, side / vw, side / vh]);
+          if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t }; found.push('bouton du donneur'); }
+        }
+      }
       const p = P();
       p.auto = { kind: 'gen', label: 'détectée', H: 1000, hue, heroManual: false, cards: (hero ? hero.map(b => U.apply(null, b)) : [null, null]).concat(board ? board.map(b => U.apply(null, b)) : [null, null, null, null, null]), amt, head, seats: seats.map(sg => U(sg.x0 - (sg.x1 - sg.x0) * 0.1, sg.y0 - (sg.y1 - sg.y0) * 0.1, (sg.x1 - sg.x0) * 1.2, (sg.y1 - sg.y0) * 1.2)), back, btn };
       p.seatIn = []; p.seatOut = {}; p.noPreset = true;
@@ -2498,15 +2540,16 @@ function mountScreenReader(host, api) {
       const pr = preps[k];
       if (pr.empty) { if (k !== 'head') seen.amt[k] = null; ocrCache[k] = null; continue; }
       if (k === 'head') {
-        if (!ocrCache.head || ocrCache.head.sig !== pr.sig) ocrCache.head = { sig: pr.sig, v: parseHead(ocrText((await w.recognize(pr.c)).data.text)) };
+        if (!ocrCache.head || ocrCache.head.sig !== pr.sig) { const ht = ocrText((await w.recognize(pr.c)).data.text); ocrCache.head = { sig: pr.sig, v: parseHead(ht) }; if (window.__tfDebug) window.__tfDebug.push({ why: 'head', t: ht }); }
         const hv = ocrCache.head.v;
         if (hv.bb != null) seen.amt.bb = hv.bb;
         if (hv.n != null) seen.players = hv.n;
         continue;
       }
       if (ocrCache[k] && ocrCache[k].sig === pr.sig) { seen.amt[k] = ocrCache[k].v; continue; }
-      const t = ocrText((await w.recognize(pr.c)).data.text);
+      const raw = (await w.recognize(pr.c)).data.text, t = ocrText(raw);
       const v = parseAmount(t);
+      if (window.__tfDebug) window.__tfDebug.push({ why: 'amt', k, raw: raw.trim(), t, v });
       seen.amt[k] = v != null ? v : t ? (k === 'call' ? 0 : '?') : null;
       seen.amtTxt[k] = t;
       ocrCache[k] = { sig: pr.sig, v: seen.amt[k] };
@@ -2531,7 +2574,9 @@ function mountScreenReader(host, api) {
     const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
     const { F, FW, FH } = g, T = b.t, tw = b.tw, th = b.th, n = tw * th;
     // les faces de cartes (blanches avec une lettre) ressemblent au bouton : on les exclut
-    const no = p.cards.map(z => [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2]);
+    // (zones Poker Master : seulement le coin de la carte, d'où une marge large ; ailleurs, la carte entière)
+    const pmZones = preset() && preset().kind === 'pm';
+    const no = p.cards.filter(Boolean).map(z => pmZones ? [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2] : [z[0] - z[2] * 0.1, z[1] - z[3] * 0.1, z[0] + z[2] * 1.1, z[1] + z[3] * 1.1]);
     let tn = 0; for (let i = 0; i < n; i++) tn += T[i] * T[i]; tn = Math.sqrt(tn) || 1;
     let best = -1, bx = 0, by = 0;
     for (let y = 0; y + th <= FH; y++) for (let x = 0; x + tw <= FW; x++) {
@@ -2761,7 +2806,8 @@ function mountScreenReader(host, api) {
       .filter(t => t.t).sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
     // « 1 » et « 0 » côte à côte : un 10
     toks.forEach((t, i) => { const n = toks[i + 1]; if (t.t === '1' && n && n.t === '0' && Math.abs(n.y0 - t.y0) < (t.y1 - t.y0) * 0.5) { t.t = '10'; t.x1 = n.x1; n.t = ''; } });
-    let rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => (b.y1 - b.y0) * b.conf - (a.y1 - a.y0) * a.conf)[0];
+    // la valeur est toujours écrite en haut de la carte : on prend le texte sûr le plus haut (pas le gros symbole central, parfois lu « A »)
+    let rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
     if (!rk) {
       // seconde lecture : le coin en haut à gauche seul, agrandi (cartes « à coin » : petite valeur et gros symbole central)
       const cw = Math.max(8, Math.round(W * 0.5)), ch = Math.max(8, Math.round(H * 0.42)), Z = 2, P1 = 16;
@@ -2808,7 +2854,7 @@ function mountScreenReader(host, api) {
       const v = maskVec(ink, W, ub, 20), sc = {};
       st.v = v;
       // petit symbole du coin : on le compare d'abord à ceux déjà vus sur ce site, dessinés exactement pareil
-      if (isNearest && allowed.length === 2 && allowed.every(si => site[si] && site[si].length)) {
+      if (allowed.length === 2 && allowed.every(si => site[si] && site[si].length)) {
         const ss = allowed.map(si => [si, Math.max.apply(null, site[si].map(q => vcorr(v, q)))]).sort((a, b) => b[1] - a[1]);
         if (ss[0][1] >= 0.8 && ss[0][1] - ss[1][1] >= 0.06) return { si: ss[0][0], why: 'coin appris', v };
       }
@@ -2832,6 +2878,7 @@ function mountScreenReader(host, api) {
       // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
       if (allowed.length === 1) return sc[allowed[0]] >= 0.5 ? { si: allowed[0], why: 'ok 4c', v } : { si: null, why: '4c forme' };
       const [a, b] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
+      info0.sc = a[0] + ':' + a[1].toFixed(2) + ' ' + b[0] + ':' + b[1].toFixed(2) + ' h' + Math.round((ub[3] - ub[1] + 1) * r.sh / H0);
       if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', m: a[1] - b[1], v };
       if (a[1] < 0.6) return { si: null, why: 'forme faible' };
       // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
@@ -2851,17 +2898,19 @@ function mountScreenReader(host, api) {
     };
     const seeds = [nearest, largest].filter((c, i, arr) => c && arr.indexOf(c) === i);
     const res = seeds.map(c => Object.assign(judge(c, c === nearest), { near: c === nearest }));
+    lastSym.set(autoKey(smp), res.map(x => x.v).filter(Boolean));
+    if (lastSym.size > 40) lastSym.delete(lastSym.keys().next().value);
     info0.rank = rk.t; info0.cands = res.map(r => r.why + ':' + r.si).join(' | ');
     const picks = res.filter(r => r.si !== null);
     if (!picks.length) return dbg(res[0].why, null);
     // les deux symboles se contredisent : on demande plutôt que de deviner
     if (picks.some(r => r.si !== picks[0].si)) return dbg('contradiction', null);
     // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site
-    const nr = res.find(x => x.near && x.v);
-    if (nr && nearest !== largest) {
+    const vs = res.map(x => x.v).filter(Boolean);
+    if (vs.length) {
       const p = P(); p.suitSmall = p.suitSmall || {};
       const l = p.suitSmall[picks[0].si] || (p.suitSmall[picks[0].si] = []);
-      l.push(Array.from(nr.v, x => Math.round(x * 100) / 100)); if (l.length > 6) l.shift();
+      vs.forEach(v => { l.push(Array.from(v, x => Math.round(x * 100) / 100)); if (l.length > 8) l.shift(); });
       save();
     }
     return dbg(picks[0].why, done(picks[0].si));
@@ -3077,6 +3126,14 @@ function mountScreenReader(host, api) {
       const z = P().cards[teach.i];
       learnCard(c, z ? sampleCard(z) : teach.smp);
       if (z) learnTint(c & 3, cardTint(px(z)));
+      // ta réponse apprend aussi l'aspect du symbole sur ce site : la prochaine fois, plus de question pour lui
+      const vs = teach.key && lastSym.get(teach.key);
+      if (vs && vs.length) {
+        const p = P(); p.suitSmall = p.suitSmall || {};
+        const l = p.suitSmall[c & 3] || (p.suitSmall[c & 3] = []);
+        vs.forEach(v => { l.push(Array.from(v, x => Math.round(x * 100) / 100)); if (l.length > 6) l.shift(); });
+        save();
+      }
       skip.delete('c' + teach.i); endTeach(); lastSig = ''; info();
     },
     reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleCard(z) }); }

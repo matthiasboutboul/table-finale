@@ -1,0 +1,91 @@
+// Tables variées : couleur du tapis, forme, langue des textes, montants en jetons ou en BB, styles de cartes
+const { chromium } = require('playwright');
+const fs = require('fs'), path = require('path');
+const NM = (process.env.TF_ASSETS || __dirname) + '/ocr/node_modules/';
+const CASES = {
+  vert_fr: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D' },
+  bleu_en: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D' },
+  rouge_bb: { felt: '#7a1f2a', shape: 'rect', lang: 'fr', unit: 'bb', style: 'center', backs: '#2a4fd0', dealer: 'D' },
+  gris_en_bb: { felt: '#3b5f4a', shape: 'rect', lang: 'en', unit: 'bb', style: 'corner', backs: '#c02a8a', dealer: 'D' }
+};
+const C = CASES[process.argv[2] || 'vert_fr'];
+(async () => {
+  const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 900, height: 1900 } });
+  await ctx.route('https://cdn.jsdelivr.net/npm/**', async route => {
+    const u = new URL(route.request().url()).pathname.replace(/^\/npm\//, '');
+    const m = /^(@[^/]+\/[^@/]+|[^@/]+)@[^/]+\/(.*)$/.exec(u), file = m && NM + m[1] + '/' + m[2];
+    if (!file || !fs.existsSync(file)) return route.fulfill({ status: 404, body: '' });
+    route.fulfill({ status: 200, body: fs.readFileSync(file), headers: { 'Content-Type': file.endsWith('.js') ? 'application/javascript' : file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream', 'Access-Control-Allow-Origin': '*' } });
+  });
+  const p = await ctx.newPage();
+  const errs = []; p.on('pageerror', e => errs.push(e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 3).join(' ').replace(/\s+/g, ' ').slice(0, 160)));
+  p.on('dialog', d => d.accept('Table ' + (process.argv[2] || 'vert_fr')));
+  await p.addInitScript(C => {
+    window.__tfDebug = [];
+    window.__t = { hero: ['Js', '9h'], board: [], pot: 120, call: 40, stack: 1460, bb: 20, btn: 1, backs: [1, 1, 1, 1] };
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
+      c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c);
+      const x = c.getContext('2d');
+      const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
+      const card = (str, X, Y) => {
+        x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
+        x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
+        const rk = str[0] === 'T' ? '10' : str[0];
+        if (C.style === 'center') { x.font = 'bold 34px sans-serif'; x.fillText(rk, X + 32, Y + 40); x.font = '32px sans-serif'; x.fillText(SY[str[1]], X + 32, Y + 76); }
+        else { x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66); }
+        x.textAlign = 'left';
+      };
+      const amt = v => C.unit === 'bb' ? (Math.round(v / window.__t.bb * 10) / 10).toString().replace('.', ',') + ' BB' : String(v);
+      const SEATS = [[300, 175], [560, 120], [820, 120], [1000, 230]];
+      const BTNS = [[380, 260], [640, 225], [900, 225], [960, 330], [745, 610]];
+      setInterval(() => {
+        const t = window.__t;
+        x.fillStyle = '#121418'; x.fillRect(0, 0, 1280, 800);
+        x.fillStyle = C.felt; x.beginPath();
+        if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
+        x.fill();
+        x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
+        if (C.unit !== 'bb') x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + (t.bb / 2) + '/' + t.bb, 40, 40);
+        x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + amt(t.pot), 580, 470);
+        SEATS.forEach(([sx, sy], i) => { if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); } x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText('Bot ' + (i + 1), sx + 8, sy - 8); });
+        const [bx, by] = BTNS[t.btn]; x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5);
+        t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
+        card(t.hero[0], 572, 555); card(t.hero[1], 644, 555);
+        x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
+        x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
+        x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + amt(t.call) : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
+      }, 100);
+      return c.captureStream(10);
+    };
+  }, C);
+  await p.goto('file://' + path.resolve(__dirname, '..', 'index.html') + '#outils'); await p.waitForTimeout(400);
+  await p.click('.scr-manage summary'); await p.click('[data-s=pnew]'); await p.waitForTimeout(200);
+  await p.click('[data-s=start]'); await p.waitForTimeout(1200);
+  await p.click('[data-z=detect]'); await p.waitForTimeout(9000);
+  console.log('[' + process.argv[2] + '] détection :', (await p.textContent('.scr-msg')).slice(0, 220));
+  if (process.env.TF_OUT) await p.locator('.scr-view').screenshot({ path: path.join(process.env.TF_OUT, 'varied-' + process.argv[2] + '.png') });
+  const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slots .pc')].map(e => e.getAttribute('aria-label')).join(', '), inp: Object.fromEntries([...document.querySelectorAll('.live [data-f]')].map(i => [i.dataset.f, i.value])), tags: [...document.querySelectorAll('.auto-tag')].map(e => e.textContent).join(' ') }));
+  await p.evaluate(() => { window.__t.board = ['Ks', 'Qd', '4c']; window.__t.pot = 200; window.__t.call = 60; }); await p.waitForTimeout(12000);
+  const s1 = await st();
+  console.log('   flop :', s1.cards, '|', JSON.stringify(s1.inp), '|', s1.tags);
+  // une question ouverte ? on y répond, comme le ferait le joueur
+  const id = s => '23456789TJQKA'.indexOf(s[0]) * 4 + 'shdc'.indexOf(s[1]);
+  const truth = { 0: window_t => window_t.hero[0] };
+  for (let k = 0; k < 3; k++) {
+    if (await p.locator('.scr-teach').isHidden()) break;
+    const at = +(await p.getAttribute('.scr-teach', 'data-at')), t = await p.evaluate(() => window.__t);
+    const c = at < 2 ? t.hero[at] : t.board[at - 2];
+    console.log('   réponse donnée pour la carte', at + 1, ':', c);
+    await p.click('.live-picker [data-c="' + id(c) + '"]'); await p.waitForTimeout(2500);
+  }
+  // d'autres cartes du même symbole arrivent : elles doivent être lues seules
+  await p.evaluate(() => { Object.assign(window.__t, { board: ['8s', '5c', 'Qs', 'Jc'] }); }); await p.waitForTimeout(12000);
+  const s3 = await st();
+  console.log('   ensuite :', s3.cards, '| question :', !(await p.locator('.scr-teach').isHidden()));
+  await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: 4, backs: [1, 1, 1, 1] }); }); await p.waitForTimeout(9000);
+  const s2 = await st();
+  console.log('   debug :', JSON.stringify((await p.evaluate(() => window.__tfDebug)).filter(d => (d.why === 'amt' && d.k === 'pot') || /K/.test(d.toks || '')).slice(-6)));
+  console.log('   main 2 :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
+  await b.close();
+})();
