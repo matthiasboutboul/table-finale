@@ -165,7 +165,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
   const POS = { 0: 'Bouton', 1: 'SB', 2: 'BB' };
   const n = C.seats + 1, effPos = b => ['BB', 'SB', 'Bouton', 'Cutoff', 'Hijack', 'UTG'][Math.min(5, b)];
   const want = btnSeat => { const k = (n - btnSeat) % n; return k < 3 ? POS[k] : effPos(n - 1 - k + 3); };
-  const tally = { ok: 0, q: 0, bad: 0, posOk: 0, posBad: 0, posNone: 0, ghost: 0 };
+  const tally = { ok: 0, q: 0, bad: 0, posOk: 0, posBad: 0, posNone: 0, ghost: 0, asked: 0 };
   // réponse à une question ouverte, comme le ferait le joueur
   const answer = async () => {
     let asked = 0;
@@ -198,13 +198,13 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     // c'est à toi de parler un peu plus tard : sur certaines tables, tes cartes se soulèvent
     await p.waitForTimeout(2500); await p.evaluate(() => { window.__t.myTurn = true; });
     await p.waitForTimeout(4500);
-    let s = await st(); const q1 = await answer(); if (q1) s = await st();
+    let s = await st(); const q1 = await answer(); if (q1) s = await st(); tally.asked += q1;
     const pre = judge(s.cards, hero, 'préflop'), wp = want(btnSeat), gp = (/lue : (.*)\)/.exec(s.tags) || [])[1];
     if (!gp) tally.posNone++; else if (gp === wp || (wp === 'SB' && gp === 'SB') || (wp === 'BB' && gp === 'BB')) tally.posOk++; else tally.posBad++;
     // flop : deux adversaires se couchent
     await p.evaluate(flop => { const t = window.__t; t.myTurn = false; t.board = flop; t.pot = 90; t.call = 40; t.bets = {}; t.backs = t.backs.map((v, i) => (i % 3 === 1 ? 0 : v)); }, flop);
     await p.waitForTimeout(6000);
-    let s2 = await st(); const q2 = await answer(); if (q2) s2 = await st();
+    let s2 = await st(); const q2 = await answer(); if (q2) s2 = await st(); tally.asked += q2;
     const fl = judge(s2.cards, hero.concat(flop), 'flop');
     // tu te couches : cartes retirées ou assombries
     let gh = '', moved = '';
@@ -225,6 +225,6 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     btnSeat = (btnSeat + 1) % n; // le bouton passe au joueur suivant, dans le sens des aiguilles d'une montre
   }
   if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
-  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | zones déplacées ' + (tally.moved || 0) + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | questions posées ' + tally.asked + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | zones déplacées ' + (tally.moved || 0) + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
   await b.close();
 })();

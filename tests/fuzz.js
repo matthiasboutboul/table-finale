@@ -42,6 +42,6 @@ const run = n => new Promise(res => {
       r.out.split('\n').filter(l => /✗|\?|attendu|fantômes →|zones déplacées :/.test(l) && /main \d/.test(l)).forEach(l => console.log('  ' + l.trim().slice(0, 260)));
     }
   }));
-  const bad = done.filter(r => { const b = /FAUSSES (\d+).*fausse (\d+), absente (\d+).*fantômes (\d+).*zones déplacées (\d+).*erreurs (\d+)/.exec(r.out); const q = /questions (\d+)/.exec(r.out); return !b || +b[1] || +b[2] || +b[3] || +b[4] || +b[5] || +b[6] || (q && +q[1] > 2); });
+  const bad = done.filter(r => { const b = /FAUSSES (\d+).*fausse (\d+), absente (\d+).*fantômes (\d+).*zones déplacées (\d+).*erreurs (\d+)/.exec(r.out); const q = /questions (\d+)/.exec(r.out), qa = /questions posées (\d+)/.exec(r.out); return !b || +b[1] || +b[2] || +b[3] || +b[4] || +b[5] || +b[6] || (q && +q[1] > 2) || (qa && +qa[1] > 2); });
   console.log('\nbilan : ' + (done.length - bad.length) + ' tables sans erreur sur ' + done.length + (bad.length ? ' ; à revoir : ' + bad.map(r => '#' + r.n).sort().join(' ') : ''));
 })();
