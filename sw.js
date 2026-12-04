@@ -1,6 +1,6 @@
 // Table Finale hors connexion : la page est servie depuis le réseau quand il y en a (pour les mises à jour),
 // sinon depuis le cache ; les polices et les icônes sont gardées une fois chargées.
-const CACHE = 'table-finale-v13';
+const CACHE = 'table-finale-v14';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png'];
 
 self.addEventListener('install', e => {

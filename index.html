@@ -1686,14 +1686,101 @@ function mountTrainer(host, opts) {
   paint();
 }
 
+/* ---------- Rejouer mes mains : chaque décision enregistrée devient un exercice ---------- */
+const MINE_KIND = { fold: 'fold', check: 'check', call: 'call', raise: 'raise', allin: 'raise', bet: 'raise' };
+function mineDecisions() {
+  const L = Array.isArray(Store.d.live) ? Store.d.live : [];
+  const out = [];
+  L.forEach((h, i) => ['pre', 'flop', 'turn', 'river'].forEach(s => {
+    const st = h.steps && h.steps[s], nb = { pre: 0, flop: 3, turn: 4, river: 5 }[s];
+    if (!st || !MINE_KIND[st.k] || !h.hero || h.hero.length !== 2 || (h.board || []).length < nb) return;
+    out.push({ key: h.t + '|' + s, i, s, h, st, board: h.board.slice(0, nb) });
+  }));
+  return out;
+}
+function mountMine(host) {
+  const d = Store.d;
+  d.mine = d.mine || { n: 0, ok: 0, miss: [] };
+  let cur = null, answered = false, last = null;
+  function pickOne() {
+    const all = mineDecisions();
+    if (!all.length) return null;
+    // d'abord celles ratées ici, puis les conseils pas suivis et les décisions serrées, sinon au hasard
+    const close = x => x.st.c > 0 && Math.abs(x.st.eq / 100 - x.st.c / ((x.st.p || 0) + x.st.c)) < 0.05;
+    const pools = [all.filter(x => d.mine.miss.indexOf(x.key) >= 0), all.filter(x => x.h.f === false || close(x)), all];
+    for (const pool of pools) {
+      const cand = pool.filter(x => x.key !== last);
+      if (cand.length && (pool === all || Math.random() < 0.6)) return pick(cand);
+    }
+    return pick(all);
+  }
+  const opts = c => (c.st.c > 0 ? [['fold', 'Se coucher'], ['call', 'Payer'], ['raise', 'Relancer']] : [['check', 'Checker'], ['raise', 'Miser']]);
+  function paint() {
+    answered = false;
+    cur = pickOne();
+    if (!cur) {
+      host.innerHTML = '<div class="panel" style="margin-top:0"><p>Aucune main enregistrée pour l\'instant. Joue avec le <a href="#coach">Coach de poche</a> ou l\'<a href="#outils">aide en direct</a> : chacune de tes décisions deviendra un exercice ici.</p></div>';
+      return;
+    }
+    last = cur.key;
+    const { h, st, s, board } = cur, street = { pre: 'Préflop', flop: 'Flop', turn: 'Turn', river: 'River' }[s];
+    const facts = [fact('Moment', street)];
+    if (h.pos) facts.push(fact('Position', RV_POS_FR[h.pos] || h.pos));
+    facts.push(fact('Pot', amtFmt(st.p || 0)), fact('À payer', st.c > 0 ? amtFmt(st.c) : 'rien'));
+    if (h.sbb) facts.push(fact('Tapis', nb(h.sbb) + ' BB'));
+    if (st.n) facts.push(fact('Adversaires', String(st.n)));
+    const acc = d.mine.n ? fmt0(d.mine.ok / d.mine.n * 100) + ' %' : '—';
+    host.innerHTML =
+      '<div class="panel" style="margin-top:0">' +
+      '<div class="scoreline"><span>Précision <b>' + acc + '</b></span><span>' + d.mine.n + ' décision' + (d.mine.n > 1 ? 's' : '') + ' rejouée' + (d.mine.n > 1 ? 's' : '') + '</span></div>' +
+      '<div class="sc-cat"><span>Ta main du ' + esc(new Date(h.t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })) + (h.site ? ' · ' + esc(h.site) : '') + '</span>' + (h.f === false ? '<span class="rev">Conseil pas suivi ce jour-là</span>' : '') + '</div>' +
+      '<div class="hand-zone"><div><span class="lbl">Ta main</span>' + cardsHTML(h.hero) + '</div>' + (board.length ? '<div><span class="lbl">Tableau</span>' + cardsHTML(board) + '</div>' : '') + '</div>' +
+      '<div class="kv">' + facts.join('') + '</div>' +
+      '<p style="margin-top:12px">Que fais-tu ?</p>' +
+      '<div class="opts' + (opts(cur).length === 3 ? ' three' : '') + '">' + opts(cur).map(o => '<button class="opt" data-id="' + o[0] + '">' + o[1] + '</button>').join('') + '</div>' +
+      '<div class="fbhost" aria-live="polite"></div></div>';
+  }
+  host.addEventListener('click', e => {
+    const o = e.target.closest('.opt');
+    if (o && !answered && cur) {
+      answered = true;
+      const { h, st, board } = cur, want = MINE_KIND[st.k], picked = o.dataset.id;
+      const need = st.c > 0 ? st.c / ((st.p || 0) + st.c) : 0, eq = st.eq / 100;
+      const closeCall = st.c > 0 && (want === 'fold' || want === 'call') && (picked === 'fold' || picked === 'call') && Math.abs(eq - need) < 0.03;
+      const ok = picked === want || closeCall;
+      d.mine.n++; if (ok) d.mine.ok++;
+      d.mine.miss = d.mine.miss.filter(k => k !== cur.key); if (!ok) d.mine.miss.push(cur.key);
+      if (d.mine.miss.length > 60) d.mine.miss.shift();
+      Store.save();
+      $$('.opt', host).forEach(b => { b.disabled = true; if (b.dataset.id === want) b.classList.add('good'); else if (b.dataset.id === picked && !ok) b.classList.add('bad'); });
+      const lines = ['Ton équité : ' + fmt1(st.eq) + ' %' + (st.c > 0 ? ' ; il te fallait ' + fmt1(need * 100) + ' % pour payer (' + amtFmt(st.c) + ' pour gagner ' + amtFmt((st.p || 0) + st.c) + ').' : '.')];
+      if (!board.length) lines.push(handNameFr(cardsToKey(h.hero[0], h.hero[1])) + (h.pos ? ' en ' + (POS_FR[h.pos] || h.pos) : '') + (h.sbb ? ', avec ' + nb(h.sbb) + ' BB' : '') + '.');
+      else { const T = handTier(h.hero, board); lines.push('Ta main : ' + madeHandText(h.hero, board) + ' (' + TIER_FR[T.tier] + (T.outs && board.length < 5 ? ', ' + T.outs + ' outs' : '') + ').'); }
+      if (st.lv && COACH_LV[st.lv]) lines.push('Conseil donné au niveau « ' + COACH_LV[st.lv].label + ' ».');
+      if (h.f === true || h.f === false) lines.push('Ce jour-là, tu as indiqué ' + (h.f ? 'avoir suivi' : 'ne pas avoir suivi') + ' le conseil.');
+      const border = closeCall && picked !== want;
+      const cls = !ok ? 'no' : border ? 'lim' : 'ok', tag = !ok ? 'Pas tout à fait' : border ? 'Cas limite' : 'Bonne réponse';
+      $('.fbhost', host).innerHTML = '<div class="fb ' + cls + '"><span class="tag">' + tag + '</span><h3>Le coach conseillait : ' + esc(st.a) + '</h3>' +
+        (border ? '<p>Équité et seuil sont très proches : les deux choix se défendent.</p>' : '') + lines.map(l => '<p>' + esc(l) + '</p>').join('') + '</div>' +
+        '<div style="margin-top:14px"><button class="btn" data-a="next">Main suivante</button></div>';
+      const nbt = $('[data-a=next]', host); if (nbt) nbt.focus({ preventScroll: true });
+      return;
+    }
+    if (e.target.closest('[data-a=next]')) paint();
+  });
+  paint();
+}
+
 VIEWS.entrainer = root => {
-  const chips = [['all', 'Tout']].concat(CAT_ORDER.map(c => [c, CAT_NAMES[c]]));
+  const nMine = mineDecisions().length;
+  const chips = [['all', 'Tout']].concat(CAT_ORDER.map(c => [c, CAT_NAMES[c]]), [['mine', 'Mes mains' + (nMine ? ' (' + nMine + ')' : '')]]);
   root.innerHTML =
-    '<h1>Entraînement</h1><p class="muted">Des situations de tournoi tirées au hasard, corrigées avec les chiffres. Tes erreurs reviennent plus souvent.</p>' +
+    '<h1>Entraînement</h1><p class="muted">Des situations de tournoi tirées au hasard, corrigées avec les chiffres. Tes erreurs reviennent plus souvent. « Mes mains » te fait rejouer les décisions de tes vraies parties.</p>' +
     '<div class="chips" role="tablist">' + chips.map(c => '<button data-f="' + c[0] + '"' + (c[0] === trainerFilter ? ' class="on"' : '') + '>' + esc(c[1]) + '</button>').join('') + '</div>' +
     '<div id="tr"></div>';
   const host = $('#tr', root);
-  mountTrainer(host, { filter: trainerFilter });
+  const mount = el => (trainerFilter === 'mine' ? mountMine(el) : mountTrainer(el, { filter: trainerFilter }));
+  mount(host);
   let cur = host;
   $('.chips', root).addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -1703,7 +1790,7 @@ VIEWS.entrainer = root => {
     const fresh = cur.cloneNode(false);
     cur.replaceWith(fresh);
     cur = fresh;
-    mountTrainer(fresh, { filter: trainerFilter });
+    mount(fresh);
   });
 };
 
@@ -3347,7 +3434,7 @@ function liveAdvise(o) {
     res = livePost(ctx, lvl);
     if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (o.prof ? ' jouant le top ' + o.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
   }
-  return { res, eq, need, fair, call, pot, pos, stackBB, note, hero, board, street, lvl, evc: eq * (pot + call) - call };
+  return { res, eq, need, fair, call, pot, pos, stackBB, note, hero, board, street, lvl, nOpp: n, evc: eq * (pot + call) - call };
 }
 // historique des mains (onglet Stats) : une main = deux cartes, un conseil retenu par tour
 function handLog() {
@@ -3369,7 +3456,7 @@ function handLog() {
       hand.board = v.board.slice();
       if (v.pos) hand.pos = v.pos;
       if (v.stackBB != null && v.street === 'pre') hand.sbb = Math.round(v.stackBB * 10) / 10;
-      hand.steps[v.street] = { k: v.res.k, a: v.res.label, eq: Math.round(v.eq * 1000) / 10, c: v.call, p: v.pot, lv: v.lvl };
+      hand.steps[v.street] = { k: v.res.k, a: v.res.label, eq: Math.round(v.eq * 1000) / 10, c: v.call, p: v.pot, lv: v.lvl, n: v.nOpp };
     }
   };
 }
@@ -3741,7 +3828,7 @@ VIEWS.bilan = root => {
       '<h2>Mains à revoir</h2>' + (R.review.length ? '' : '<p class="small muted">Aucune main ne sort du lot : voici les dernières.</p>') +
       '<div class="lh-list">' + review.map(x => lhHTML(x.h, x.i, x.why)).join('') + '</div>' +
       (posRows ? '<h2>Par position</h2><div class="panel"><table class="ptab"><thead><tr><th>Position</th><th>Mains</th><th>Jouées selon le coach</th></tr></thead><tbody>' + posRows + '</tbody></table></div>' : '') +
-      '<div class="row" style="margin-top:18px"><a class="btn" href="#coach">Nouvelle session</a><a class="btn ghost" href="#stats">Toutes mes stats</a></div>';
+      '<div class="row" style="margin-top:18px"><a class="btn" href="#entrainer" data-train="mine">Rejouer ces mains en exercice</a><a class="btn ghost" href="#coach">Nouvelle session</a><a class="btn ghost" href="#stats">Toutes mes stats</a></div>';
   }
   root.addEventListener('click', e => {
     const ss = e.target.closest('[data-sess]'), f = e.target.closest('[data-lf]'), t = e.target.closest('[data-train]');
