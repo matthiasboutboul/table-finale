@@ -1969,6 +1969,9 @@ const AMT_FR = { pot: 'Pot', call: 'À payer', stack: 'Ton tapis', bb: 'Grosse b
 
 // "1 250" -> 1250, "12,5" -> 12.5, "1.250,50" -> 1250.5, "Suivre 40" -> 40, "Checker" -> null
 function parseAmount(txt) {
+  // « 2.5K », « 1,2 M » : milliers, millions (pas le M de « Mise »)
+  const sm = /(\d[\d.,\s]*?)\s*([kKmM])(?![a-zA-ZÀ-ÿ])/.exec(String(txt || ''));
+  if (sm) { const b = parseAmount(sm[1]); return b == null ? null : Math.round(b * (/k/i.test(sm[2]) ? 1e3 : 1e6) * 100) / 100; }
   let s = String(txt || '').replace(/[^\d.,]/g, '').replace(/^[.,]+|[.,]+$/g, '');
   if (!/\d/.test(s)) return null;
   const last = Math.max(s.lastIndexOf('.'), s.lastIndexOf(','));
@@ -1981,6 +1984,8 @@ function parseAmount(txt) {
 }
 const liveNum = v => {
   let t = String(v == null ? '' : v).replace(/\s/g, '');
+  const km = /^(\d[\d.,]*)([kKmM])$/.exec(t);
+  if (km) { const b = liveNum(km[1]); return b == null ? null : Math.round(b * (/k/i.test(km[2]) ? 1e3 : 1e6) * 100) / 100; }
   // « 6,000 » ou « 12.500 » : séparateur de milliers, pas une virgule décimale
   if (/^[1-9]\d{0,2}([.,]\d{3})+$/.test(t) && !(t.indexOf('.') >= 0 && t.indexOf(',') >= 0)) t = t.replace(/[.,]/g, '');
   const x = parseFloat(t.replace(',', '.')); return isFinite(x) ? x : null;
@@ -2099,9 +2104,9 @@ function posFromOffset(k, n) {
 }
 // « MAIN 2 | BLINDES 10 / 20 | JOUEURS 4 / 4 » -> { bb: 20, n: 4 }
 function parseHead(t) {
-  const bm = /BLIND\w*\W*([\d][\d .,]*?)\s*\/\s*(\d[\d .,]*)/i.exec(t), jm = /JOUEUR\w*\W*(\d+)/i.exec(t);
+  const bm = /BLIND\w*\W*([\d][\d .,]*?\s*[kKmM]?)\s*\/\s*(\d[\d .,]*(?:\s*[kKmM](?![a-zA-Z]))?)/i.exec(t), jm = /JOUEUR\w*\W*(\d+)/i.exec(t);
   // sans le mot « Blindes » : le second nombre d'un « petite / grosse »
-  const am = bm ? null : /(\d[\d .,]*?)\s*\/\s*(\d[\d.,]*)/.exec(t);
+  const am = bm ? null : /(\d[\d .,]*?\s*[kKmM]?)\s*\/\s*(\d[\d.,]*(?:\s*[kKmM](?![a-zA-Z]))?)/.exec(t);
   return { bb: bm ? parseAmount(bm[2].trim()) : am ? parseAmount(am[2].trim()) : null, n: jm ? +jm[1] : null };
 }
 
@@ -2529,7 +2534,7 @@ function mountScreenReader(host, api) {
       words.sort((a, b) => a.cy - b.cy || a.x0 - b.x0);
       const lines = [];
       words.forEach(x => { const l = lines.find(li => Math.abs(li.cy - x.cy) < Math.max(li.h, x.h) * 0.5); if (l) { l.w.push(x); l.h = Math.max(l.h, x.h); } else lines.push({ cy: x.cy, h: x.h, w: [x] }); });
-      const isNum = t => /\d/.test(t) && /^[\d.,]+$/.test(t);
+      const isNum = t => /\d/.test(t) && /^[\d.,]+[kKmM]?$/.test(t);
       const toks = [];
       lines.forEach(l => {
         l.w.sort((a, b) => a.x0 - b.x0);
