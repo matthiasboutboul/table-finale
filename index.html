@@ -2971,7 +2971,9 @@ function mountScreenReader(host, api) {
       let sbB = blindOf(/^(PB|SB|P8|S8)$/i), bbB = blindOf(/^(GB|BB|CB|6B|G8|B8)$/i);
       if (!btn) {
         // pas de « D » lisible : on cherche le jeton par sa forme, en évitant les cartes et les sièges
-        const avoid = [heroBox].concat(board ? board.map(b => [b[0], b[1], b[0] + b[2], b[1] + b[3]]) : [], seats.map(sg => [sg.x0, sg.y0, sg.x1, sg.y1]));
+        // ni sur un montant écrit (pot, mise, tapis) : deux chiffres flous et soudés, comme le « 30 » de « Pot : 30 », font une tache ronde
+        const avoid = [heroBox].concat(board ? board.map(b => [b[0], b[1], b[0] + b[2], b[1] + b[3]]) : [], seats.map(sg => [sg.x0, sg.y0, sg.x1, sg.y1]),
+          toks.filter(x => numTok(x) && x.t.replace(/\D/g, '').length >= 2).map(x => [x.x0 - x.h * 0.2, x.y0 - x.h * 0.2, x.x1 + x.h * 0.2, x.y1 + x.h * 0.2]));
         let ds = findDealerShape(f, cardH, avoid);
         if (window.__tfDebug) window.__tfDebug.push({ why: 'btn-forme', ds: ds && [ds.x, ds.y, ds.w, ds.h].map(Math.round) });
         // jeton gris trouvé par une recherche plus large : il faut que sa lettre soit bien un « D »
