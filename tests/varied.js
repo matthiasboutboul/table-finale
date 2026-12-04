@@ -38,6 +38,10 @@ const CASES = {
   degrade: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', gradient: true, want: ['Hijack', 'Bouton'] },
   // capture un peu floue (partage d'écran redimensionné)
   flou: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', blur: 0.8, want: ['Hijack', 'Bouton'] },
+  // table à 3 : le bouton est à ta droite, tu es petite blinde
+  trois: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', seats: 2, btn: 1, want: ['SB', 'Bouton'] },
+  // tête-à-tête : le bouton est en face (tu es grosse blinde), puis devant toi (tu es petite blinde et bouton)
+  tete_a_tete: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', seats: 1, btn: 0, want: ['BB', 'SB'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -188,6 +192,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   const s2 = await st();
   console.log('   debug :', JSON.stringify((await p.evaluate(() => window.__tfDebug)).filter(d => (d.why === 'amt' && d.k === 'pot') || /K/.test(d.toks || '')).slice(-6)));
   const vdim = await p.evaluate(() => window.__tc.width + 'x' + window.__tc.height);
+  if (C.seats && C.seats <= 2) console.log('   conseil main 2 :', JSON.stringify(await p.evaluate(() => ((document.querySelector('.live-act') || {}).innerText || '').slice(0, 260))));
   console.log('   main 2 (' + vdim + ') :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, C.want ? '| attendu : ' + C.want[1] : '', '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
   await b.close();
 })();
