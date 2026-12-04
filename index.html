@@ -2740,23 +2740,49 @@ function mountScreenReader(host, api) {
     const p = P(), b = p.btn; if (!b) return null;
     const A = b.area || [0, 0, 1, 1];
     const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
-    const { F, FW, FH } = g, tw = b.tw, th = b.th, n = tw * th;
+    const { F, FW, FH } = g, tw = b.tw, th = b.th;
+    // on ne compare que le disque central du jeton : ses abords changent (carte posée à côté, mise, tapis)
+    const R2 = (Math.min(tw, th) * 0.45) ** 2, idx = [];
+    for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) if ((i + 0.5 - tw / 2) ** 2 + (j + 0.5 - th / 2) ** 2 <= R2) idx.push(j * tw + i);
+    const n = idx.length;
     // modèle recentré exactement (les arrondis laissaient une moyenne non nulle, qui gonflait le score sur les zones claires)
-    const tm = b.t.reduce((a, v) => a + v, 0) / n, T = Float32Array.from(b.t, v => v - tm);
+    const tm = idx.reduce((a, k) => a + b.t[k], 0) / n, T = Float32Array.from(idx, k => b.t[k] - tm), offs = Int32Array.from(idx, k => Math.floor(k / tw) * FW + k % tw);
     // les faces de cartes (blanches avec une lettre) ressemblent au bouton : on les exclut
     // (zones Poker Master : seulement le coin de la carte, d'où une marge large ; ailleurs, la carte entière)
     const pmZones = preset() && preset().kind === 'pm';
     const no = p.cards.filter(Boolean).map(z => pmZones ? [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2] : [z[0] - z[2] * 0.1, z[1] - z[3] * 0.1, z[0] + z[2] * 1.1, z[1] + z[3] * 1.1]);
     let tn = 0; for (let i = 0; i < n; i++) tn += T[i] * T[i]; tn = Math.sqrt(tn) || 1;
     let best = -1, bx = 0, by = 0;
+    const cand = [];
     for (let y = 0; y + th <= FH; y++) for (let x = 0; x + tw <= FW; x++) {
       const cx = A[0] + (x + tw / 2) / FW * A[2], cy = A[1] + (y + th / 2) / FH * A[3];
       if (no.some(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3])) continue;
       let sm = 0, sq = 0, dot = 0;
-      for (let j = 0; j < th; j++) { const o = (y + j) * FW + x, to = j * tw; for (let i = 0; i < tw; i++) { const v = F[o + i]; sm += v; sq += v * v; dot += v * T[to + i]; } }
+      const o = y * FW + x;
+      for (let k = 0; k < n; k++) { const v = F[o + offs[k]]; sm += v; sq += v * v; dot += v * T[k]; }
       const vr = sq - sm * sm / n; if (vr < 1) continue;
       const c = dot / (tn * Math.sqrt(vr));
       if (c > best) { best = c; bx = x; by = y; }
+      if (c >= 0.55 && cand.length < 3000) cand.push([c, x, y]);
+    }
+    // un jeton à moitié caché (une carte posée juste à côté, une mise qui déborde) : on le juge aussi sur chaque moitié
+    if (best < 0.75 && cand.length) {
+      const halves = [k => idx[k] % tw < tw / 2, k => idx[k] % tw >= tw / 2, k => idx[k] < th / 2 * tw, k => idx[k] >= Math.ceil(th / 2) * tw].map(f => {
+        const ks = []; for (let k = 0; k < n; k++) if (f(k)) ks.push(k);
+        const m = ks.reduce((a, k) => a + T[k], 0) / ks.length, Th = ks.map(k => T[k] - m), nn = Math.sqrt(Th.reduce((a, v) => a + v * v, 0)) || 1;
+        return { ks, Th, nn };
+      });
+      cand.sort((a, b) => b[0] - a[0]);
+      cand.slice(0, 300).forEach(([c, x, y]) => {
+        const o = y * FW + x;
+        halves.forEach(hf => {
+          let sm = 0, sq = 0, dot = 0; const m = hf.ks.length;
+          for (let q = 0; q < m; q++) { const v = F[o + offs[hf.ks[q]]]; sm += v; sq += v * v; dot += v * hf.Th[q]; }
+          const vr = sq - sm * sm / m; if (vr < 1) return;
+          const sc = dot / (hf.nn * Math.sqrt(vr)) - 0.1;
+          if (sc > best) { best = sc; bx = x; by = y; }
+        });
+      });
     }
     return best >= 0.75 ? [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] : null;
   }

@@ -14,6 +14,14 @@ const CASES = {
   chargee: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', busy: true, want: ['Hijack', 'Bouton'] },
   // petite fenêtre : tout est réduit à 60 % (cartes d'environ 38 x 55 pixels)
   petite: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', scale: 0.6, want: ['Hijack', 'Bouton'] },
+  // trois boutons d'action côte à côte (se coucher, suivre, relancer à), en anglais
+  boutons: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', buttons: true, want: ['Hijack', 'Bouton'] },
+  // tes cartes 1,4 fois plus grandes que celles du tableau
+  grandes: { felt: '#2d5f3c', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', heroScale: 1.4, want: ['Hijack', 'Bouton'] },
+  // la fenêtre est réduite pendant la partie (avant la main 2) : tout passe à 75 %
+  redim: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', resize: { w: 960, h: 600, s: 0.75, dx: 0, dy: 0 }, want: ['Hijack', 'Bouton'] },
+  // la fenêtre est élargie pendant la partie : la table reste centrée, avec des marges sur les côtés
+  elargie: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', resize: { w: 1600, h: 860, s: 1, dx: 160, dy: 30 }, want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -33,7 +41,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
     window.__t = { hero: ['Js', '9h'], board: [], pot: 120, call: 40, stack: 1460, bb: 20, btn: 1, backs: [1, 1, 1, 1] };
     navigator.mediaDevices.getDisplayMedia = async () => {
       const SC = C.scale || 1, c = document.createElement('canvas'); c.width = Math.round(1280 * SC); c.height = Math.round(800 * SC);
-      c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c);
+      c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c); window.__tc = c;
       const x = c.getContext('2d');
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
       const F = C.font || 'sans-serif';
@@ -61,9 +69,11 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       }
       window.__t.btn = C.btn != null ? C.btn : 1; window.__t.backs = SEATS.map(() => 1); window.__t.heroBtn = BTNS.length - 1;
       setInterval(() => {
-        const t = window.__t;
-        x.setTransform(SC, 0, 0, SC, 0, 0);
-        x.fillStyle = C.bg || '#121418'; x.fillRect(0, 0, 1280, 800);
+        const t = window.__t, V = t.view || { w: 1280 * SC, h: 800 * SC, s: SC, dx: 0, dy: 0 };
+        if (c.width !== Math.round(V.w) || c.height !== Math.round(V.h)) { c.width = Math.round(V.w); c.height = Math.round(V.h); }
+        x.setTransform(1, 0, 0, 1, 0, 0);
+        x.fillStyle = C.bg || '#121418'; x.fillRect(0, 0, c.width, c.height);
+        x.setTransform(V.s, 0, 0, V.s, V.dx, V.dy);
         x.fillStyle = C.felt; x.beginPath();
         if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
         x.fill();
@@ -82,10 +92,18 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         });
         const [bx, by] = BTNS[t.btn]; x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5);
         t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
-        card(t.hero[0], 572, 555); card(t.hero[1], 644, 555);
+        if (C.heroScale) { const hs = C.heroScale; [0, 1].forEach(i => { x.save(); x.translate(640 - 64 * hs - 4 + i * (64 * hs + 8), 650 - 92 * hs); x.scale(hs, hs); card(t.hero[i], 0, 0); x.restore(); }); }
+        else { card(t.hero[0], 572, 555); card(t.hero[1], 644, 555); }
         x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
-        x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
-        x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + amt(t.call) : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
+        if (C.buttons) {
+          const en = C.lang === 'en', btn = (bx, col, txt) => { x.fillStyle = col; x.fillRect(bx, 700, 200, 50); x.fillStyle = '#fff'; x.font = 'bold 19px sans-serif'; x.fillText(txt, bx + 18, 732); };
+          btn(320, '#6b6f78', en ? 'Fold' : 'Se coucher');
+          btn(540, '#2350d8', t.call ? (en ? 'Call ' : 'Suivre ') + amt(t.call) : (en ? 'Check' : 'Parole'));
+          btn(760, '#c0392b', t.call ? (en ? 'Raise to ' : 'Relancer à ') + amt(t.call * 3) : (en ? 'Bet ' : 'Miser ') + amt(t.bb * 2));
+        } else {
+          x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
+          x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + amt(t.call) : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
+        }
       }, 100);
       return c.captureStream(10);
     };
@@ -113,10 +131,16 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   // d'autres cartes du même symbole arrivent : elles doivent être lues seules
   await p.evaluate(() => { Object.assign(window.__t, { board: ['8s', '5c', 'Qs', 'Jc'] }); }); await p.waitForTimeout(12000);
   const s3 = await st();
+  // personne n'a misé : « Parole » / « Check », la mise à payer doit tomber à 0
+  await p.evaluate(() => { window.__t.call = 0; }); await p.waitForTimeout(5000);
+  console.log('   parole : mise à payer =', JSON.stringify((await st()).inp.call));
+  await p.evaluate(() => { window.__t.call = 60; }); await p.waitForTimeout(3000);
   console.log('   ensuite :', s3.cards, '| question :', !(await p.locator('.scr-teach').isHidden()));
+  if (C.resize) { await p.evaluate(v => { window.__t.view = v; }, C.resize); await p.waitForTimeout(1500); }
   await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: window.__t.heroBtn, backs: window.__t.backs.map(() => 1) }); }); await p.waitForTimeout(9000);
   const s2 = await st();
   console.log('   debug :', JSON.stringify((await p.evaluate(() => window.__tfDebug)).filter(d => (d.why === 'amt' && d.k === 'pot') || /K/.test(d.toks || '')).slice(-6)));
-  console.log('   main 2 :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, C.want ? '| attendu : ' + C.want[1] : '', '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
+  const vdim = await p.evaluate(() => window.__tc.width + 'x' + window.__tc.height);
+  console.log('   main 2 (' + vdim + ') :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, C.want ? '| attendu : ' + C.want[1] : '', '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
   await b.close();
 })();
