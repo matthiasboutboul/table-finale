@@ -2541,13 +2541,20 @@ function mountScreenReader(host, api) {
   }
   // paires possibles pour tes deux cartes (des plus basses aux plus hautes) : deux cartes côte à côte,
   // même coupées en bas par un cadre, puis une seule tache plus large qu'une carte (deux cartes qui se chevauchent)
-  function heroCands(rest) {
+  function heroCands(rest, strips) {
     const out = [];
     rest.forEach(c => rest.forEach(o => {
       if (o === c || o.x0 < c.x0) return;
       if (Math.abs(o.cy - c.cy) < c.h * 0.2 && Math.abs(o.h - c.h) < c.h * 0.2 && Math.abs(o.w - c.w) < c.w * 0.35 && Math.abs(o.cx - c.cx) < c.w * 1.8 && Math.abs(o.cx - c.cx) > c.w * 0.5) out.push([[c.x0, c.y0, c.w, c.h], [o.x0, o.y0, o.w, o.h]]);
     }));
     rest.forEach(c => { if (c.ar < 1.15) { const cw = Math.min(c.w * 0.75, c.h / 1.4), c2x = c.x1 - cw; out.push([[c.x0, c.y0, Math.max(cw * 0.3, c2x - c.x0), c.h], [c2x, c.y0, cw, c.h]]); } });
+    // carte presque entièrement recouverte, séparée de l'autre par une ombre ou un bord sombre : une bande étroite
+    // de même hauteur, collée à une carte entière
+    (strips || []).forEach(sp => rest.forEach(o => {
+      if (Math.abs(sp.h - o.h) > o.h * 0.15 || Math.abs(sp.y0 - o.y0) > o.h * 0.15 || sp.w > o.w * 0.65 || sp.w < o.w * 0.12) return;
+      if (sp.x1 <= o.x0 + o.w * 0.1 && sp.x1 >= o.x0 - o.w * 0.2) out.push([[sp.x0, sp.y0, sp.w, sp.h], [o.x0, o.y0, o.w, o.h]]);
+      else if (sp.x0 >= o.x1 - o.w * 0.1 && sp.x0 <= o.x1 + o.w * 0.2) out.push([[o.x0, o.y0, o.w, o.h], [sp.x0, sp.y0, sp.w, sp.h]]);
+    }));
     return out;
   }
   // suivi de tes cartes : à chaque main, on les recherche dans le bas de la table et on recale les zones 1 et 2
@@ -2563,7 +2570,8 @@ function mountScreenReader(host, api) {
     // des cartes retournées à la place d'un adversaire (abattage) ne sont pas les tiennes
     const seatsPx = P().seats.map(z => [z[0] * vw, z[1] * vh, z[2] * vw, z[3] * vh]);
     const onSeat = h => { const c = ctr(h); return seatsPx.some(z => c[0] > z[0] - z[2] * 0.6 && c[0] < z[0] + z[2] * 1.6 && c[1] > z[1] - z[3] * 0.6 && c[1] < z[1] + z[3] * 1.6); };
-    const cands = heroCands(rest).filter(h => !onSeat(h));
+    const strips = whiteCards(f).filter(c => c.cy > below && c.ar > 1.8 && c.ar <= 8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
+    const cands = heroCands(rest, strips).filter(h => !onSeat(h));
     if (!cands.length) { heroSeen = null; return false; }
     // la paire la plus proche de l'endroit habituel de tes cartes (au début : en bas, au centre)
     const cur = a.cards[0] && a.cards[1] ? [a.cards[0], a.cards[1]].map(z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k]) : null;
@@ -2648,7 +2656,7 @@ function mountScreenReader(host, api) {
       const inBoard = c => board && board.some(b => c.cx > b[0] && c.cx < b[0] + b[2] && c.cy > b[1] && c.cy < b[1] + b[3]);
       const rest = comps.filter(c => !inBoard(c) && c.ar >= 0.5 && c.ar <= 1.8).sort((a, b) => b.cy - a.cy);
       // tes cartes : la paire la plus basse, au plus près du centre ; sans cartes en main, elles seront repérées plus tard
-      const hc = heroCands(rest);
+      const hc = heroCands(rest, comps.filter(c => !inBoard(c) && c.ar > 1.8 && c.ar <= 8));
       const hero = hc.length ? hc[0] : null;
       const cardH = hero ? hero[1][3] : board ? board[0][3] : fh * 0.18;
       const heroBox = hero ? [Math.min(hero[0][0], hero[1][0]), hero[0][1], Math.max(hero[0][0] + hero[0][2], hero[1][0] + hero[1][2]), hero[0][1] + cardH] : [0, 0, 0, 0];
@@ -3265,6 +3273,8 @@ function mountScreenReader(host, api) {
             if (xe >= 0) pts.push([y, xe]);
           }
           if (pts.length < 6) return null;
+          // la face blanche continue jusqu'au bord de l'image (l'autre carte, collée, est blanche aussi) : ce n'est pas un bord
+          if (pts.filter(q => (side < 0 ? q[1] <= 1 : q[1] >= W0 - 2)).length > pts.length * 0.5) return null;
           const my = pts.reduce((a, q) => a + q[0], 0) / pts.length, mxe = pts.reduce((a, q) => a + q[1], 0) / pts.length;
           let num = 0, den = 0, res = 0;
           pts.forEach(q => { num += (q[0] - my) * (q[1] - mxe); den += (q[0] - my) ** 2; });
@@ -3451,7 +3461,9 @@ function mountScreenReader(host, api) {
     // un symbole qui touche le bord de la partie visible est peut-être coupé (carte cachée par un bandeau, par l'autre carte) :
     // on ne le compare pas aux symboles appris, on ne l'apprend pas, et il doit ressembler très nettement à un symbole
     const cutOff = c => c[3] >= H - 2 || c[1] <= 1 || c[0] <= 1 || c[2] >= W - 2;
-    const allComps = components(ink, W, H).filter(c => c.n >= 6 && !(c.x1 >= rk.x0 - 2 && c.x0 <= rk.x1 + 2 && c.y1 >= rk.y0 - 2 && c.y0 <= rk.y1 + 2));
+    // une bande sombre étroite et haute collée au bord gauche ou droit est l'ombre ou le bord de l'autre carte, pas un symbole
+    const band = c => (c.x0 <= 1 || c.x1 >= W - 2) && c.y1 - c.y0 + 1 > (c.x1 - c.x0 + 1) * 2 && c.y1 - c.y0 + 1 > rh * 1.2;
+    const allComps = components(ink, W, H).filter(c => c.n >= 6 && !band(c) && !(c.x1 >= rk.x0 - 2 && c.x0 <= rk.x1 + 2 && c.y1 >= rk.y0 - 2 && c.y0 <= rk.y1 + 2));
     const comps = allComps.filter(c => c.n >= 20 && c.y1 - c.y0 >= rh * 0.25);
     const below = comps.filter(c => (c.y0 + c.y1) / 2 > rcy);
     const pool = below.length ? below : comps;
@@ -3479,8 +3491,11 @@ function mountScreenReader(host, api) {
       if (trunc) info0['cut' + (isNearest ? 'N' : 'L')] = 1;
       // petit symbole du coin : on le compare d'abord à ceux déjà vus sur ce site à la même taille, dessinés pareil
       const mine = si => (site[si] || []).filter(q => symNear(q, srcH)).map(symVec);
-      if (!trunc && allowed.length === 2 && allowed.every(si => mine(si).length)) {
+      const learned = allowed.length === 2 && allowed.every(si => mine(si).length);
+      let lbest = null;
+      if (!trunc && learned) {
         const ss = allowed.map(si => [si, Math.max.apply(null, mine(si).map(q => vcorr(v, q)))]).sort((a, b) => b[1] - a[1]);
+        lbest = ss[0][0];
         const top = q => q.slice(0, 200);
         const sh = allowed.map(si => [si, Math.max.apply(null, mine(si).map(q => vcorr(top(v), top(q))))]).sort((a, b) => b[1] - a[1]);
         info0['ss' + (isNearest ? 'N' : 'L')] = ss.map(q => q[0] + ':' + q[1].toFixed(2)).join(' ') + ' / haut ' + sh.map(q => q[0] + ':' + q[1].toFixed(2)).join(' ');
@@ -3511,8 +3526,6 @@ function mountScreenReader(host, api) {
       if (trunc) return a[1] >= 0.65 && a[1] - b[1] >= 0.1 ? { si: a[0], why: 'ok coupé' } : { si: null, why: 'symbole coupé' };
       // symbole minuscule (moins de 8 pixels de haut à l'écran) : forme trop floue, il faut un écart très net
       if (srcH < 8) return a[1] >= 0.7 && a[1] - b[1] >= 0.12 ? { si: a[0], why: 'ok minuscule', v } : { si: null, why: 'symbole minuscule' };
-      if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', a: a[1], m: a[1] - b[1], v };
-      if (a[1] < 0.6) return { si: null, why: 'forme faible' };
       // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
       const row = f => {
         const y = Math.round(ub[1] + (ub[3] - ub[1]) * f);
@@ -3522,11 +3535,42 @@ function mountScreenReader(host, api) {
       };
       // cœur ou carreau : le haut du cœur est rempli (deux arrondis), celui du carreau est une pointe
       const fillTop = f0 => { let n = 0, t = 0; for (let y = ub[1]; y < ub[1] + (ub[3] - ub[1] + 1) * f0; y++) for (let x = ub[0]; x <= ub[2]; x++) { t++; n += ink[y * W + x]; } return t ? n / t : 0; };
-      if (isRed) { const ft = fillTop(0.25); if (ft >= 0.62) return { si: 1, why: 'haut rempli' }; if (ft <= 0.5) return { si: 2, why: 'haut en pointe' }; }
-      const t1 = row(0.08), t2 = row(0.14), tip = (t1.w + t2.w) / 2, notch = t1.runs >= 2 || t2.runs >= 2;
-      const pointed = tip < 0.2 && !notch, round = notch || tip > 0.45;
-      if (!pointed && !round) return { si: null, why: 'forme douteuse ' + tip.toFixed(2) };
-      return { si: isRed ? (pointed ? 2 : 1) : (pointed ? 0 : 3), why: 'forme' };
+      // trèfle : sous la boule du haut, la largeur double d'un coup (les deux boules des côtés) ; pique : elle augmente
+      // régulièrement. Seulement sur un symbole assez grand (au moins 22 lignes), en dessous c'est trop flou
+      const neck = () => {
+        const prof = [];
+        for (let y = ub[1]; y <= ub[3]; y++) { let x0 = -1, x1 = -1; for (let x = ub[0]; x <= ub[2]; x++) if (ink[y * W + x]) { if (x0 < 0) x0 = x; x1 = x; } prof.push(x1 < 0 ? 0 : x1 - x0 + 1); }
+        const n = prof.length; if (n < 22) return null;
+        const mw = Math.max.apply(null, prof), k = Math.max(1, Math.round(n / 15));
+        let dj = 0;
+        for (let i = Math.round(n * 0.15); i + k < Math.round(n * 0.7); i++) dj = Math.max(dj, (prof[i + k] - prof[i]) / mw);
+        return dj >= 0.27 ? 3 : dj <= 0.21 ? 0 : null;
+      };
+      const topShape = () => {
+        if (isRed) { const ft = fillTop(0.25); if (ft >= 0.62) return { si: 1, why: 'haut rempli' }; if (ft <= 0.5) return { si: 2, why: 'haut en pointe' }; }
+        const t1 = row(0.08), t2 = row(0.14), tip = (t1.w + t2.w) / 2, notch = t1.runs >= 2 || t2.runs >= 2;
+        const pointed = tip < 0.2 && !notch, round = notch || tip > 0.45;
+        if (!isRed) {
+          const nk = neck();
+          if (pointed && nk !== 3) return { si: 0, why: 'forme' };
+          if (round && nk !== 0) return { si: 3, why: 'forme' };
+          if (nk !== null && !pointed && !round) return { si: nk, why: 'forme cou' };
+          return { si: null, why: 'forme douteuse ' + tip.toFixed(2) + ' cou ' + nk };
+        }
+        if (!pointed && !round) return { si: null, why: 'forme douteuse ' + tip.toFixed(2) };
+        return { si: pointed ? 2 : 1, why: 'forme' };
+      };
+      if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) {
+        // écart faible (♠ / ♣ se ressemblent, un symbole à moitié dans l'ombre) : le haut du symbole ne doit pas dire l'inverse
+        if (a[1] - b[1] < 0.12) {
+          const ts = topShape(); if (ts.si !== null && ts.si !== a[0] && allowed.indexOf(ts.si) >= 0) return { si: null, why: 'forme contredit ' + a[0] + '>' + ts.si };
+          // les symboles appris sur ce site penchent pour l'autre : on ne tranche pas
+          if (lbest !== null && lbest !== a[0]) return { si: null, why: 'appris contredit ' + a[0] + '>' + lbest };
+        }
+        return { si: a[0], why: 'ok', a: a[1], m: a[1] - b[1], v, learned };
+      }
+      if (a[1] < 0.6) return { si: null, why: 'forme faible' };
+      return topShape();
     };
     const seeds = [nearest, largest].filter((c, i, arr) => c && arr.indexOf(c) === i);
     const res = seeds.map(c => Object.assign(judge(c, c === nearest), { near: c === nearest }));
@@ -3535,6 +3579,9 @@ function mountScreenReader(host, api) {
     info0.rank = rk.t; info0.cands = res.map(r => r.why + ':' + r.si).join(' | ');
     const picks = res.filter(r => r.si !== null);
     if (!picks.length) return dbg(res[0].why, null);
+    // un seul symbole, reconnu de justesse (♠ / ♣ ou ♥ / ♦ presque à égalité) alors que les symboles de ce site ne sont pas
+    // encore appris (première image) : on demande plutôt que de risquer une erreur
+    if (picks.length === 1 && picks[0].why === 'ok' && picks[0].m < 0.1 && !picks[0].learned) return dbg('hésitation ' + picks[0].si, null);
     // les deux symboles se contredisent : une forme très nette l'emporte sur une forme à peine reconnue, sinon on demande
     if (picks.length === 2 && picks[0].si !== picks[1].si) {
       const sure = r => r.why === 'ok' && r.a >= 0.9 && r.m >= 0.08, weak = r => r.why === 'ok' && r.a < 0.75 && r.m < 0.12;
@@ -3543,8 +3590,11 @@ function mountScreenReader(host, api) {
       info0.cands += ' → net ' + win.si;
       return dbg('ok net', done(win.si));
     }
-    // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site
-    symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
+    // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site (pas après une lecture hésitante,
+    // qui s'apprendrait elle-même et se confirmerait ensuite toute seule)
+    // (deux symboles d'accord, le petit du coin et le grand du centre, ce n'est pas une hésitation)
+    const hesitant = picks.length === 1 && picks[0].why === 'ok' && (picks[0].a < 0.7 || picks[0].m < 0.1);
+    if (!hesitant) symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
     return dbg(picks[0].why, done(picks[0].si));
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');

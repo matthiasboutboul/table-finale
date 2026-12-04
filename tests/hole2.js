@@ -13,18 +13,21 @@ const MODE = process.argv[2] || 'overlap';
   const p = await ctx.newPage();
   const errs = []; p.on('pageerror', e => errs.push(e.message));
   p.on('dialog', d => d.accept('Table coins'));
-  await p.addInitScript(MODE => {
+  await p.addInitScript(([MODE, DUMP]) => {
     window.__tfDebug = [];
+    if (DUMP) window.__tfDump = [];
     window.__t = { hero: ['Js', '9h'], board: [], shift: 0, mode: MODE, backs: [1, 1, 1] };
     navigator.mediaDevices.getDisplayMedia = async () => {
       const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
       c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c);
       const x = c.getContext('2d');
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
-      const card = (str, X, Y, ang, cut) => {
+      const card = (str, X, Y, ang, cut, shadow) => {
         x.save(); x.translate(X + 35, Y + 50); x.rotate((ang || 0) * Math.PI / 180); x.translate(-35, -50);
         if (cut) { x.beginPath(); x.rect(-20, -20, 120, 20 + 100 - cut); x.clip(); }
-        x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(0, 0, 70, 100, 6); x.fill(); x.strokeStyle = '#bbb'; x.lineWidth = 1; x.stroke();
+        // ombre portée de la carte sur celle d'en dessous
+        if (shadow) { x.save(); x.shadowColor = 'rgba(0,0,0,0.55)'; x.shadowBlur = 7; x.shadowOffsetX = -3; x.shadowOffsetY = 1; x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(0, 0, 70, 100, 6); x.fill(); x.restore(); }
+        x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(0, 0, 70, 100, 6); x.fill(); x.strokeStyle = shadow ? '#888' : '#bbb'; x.lineWidth = shadow ? 1.5 : 1; x.stroke();
         x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515';
         x.font = 'bold 22px sans-serif'; x.textAlign = 'center'; x.fillText(str[0] === 'T' ? '10' : str[0], 13, 22);
         x.font = '17px sans-serif'; x.fillText(SY[str[1]], 13, 41);
@@ -45,6 +48,12 @@ const MODE = process.argv[2] || 'overlap';
         if (t.hidden) { x.fillStyle = '#2350d8'; x.fillRect(560, 700, 180, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif'; x.fillText('Suivre 40', 600, 732); return; }
         if (t.mode === 'overlap') { card(t.hero[0], hx, hy); card(t.hero[1], hx + 30, hy); }
         else if (t.mode === 'tilt') { card(t.hero[0], hx - 8, hy, -8); card(t.hero[1], hx + 34, hy, 8); }
+        // en éventail : la seconde carte recouvre presque toute la première, les deux sont inclinées
+        else if (t.mode === 'fan') { card(t.hero[0], hx - 4, hy + 6, -12); card(t.hero[1], hx + 26, hy, 6); }
+        // très serrées : seuls 24 pixels de la première carte dépassent
+        else if (t.mode === 'deep') { card(t.hero[0], hx, hy); card(t.hero[1], hx + 24, hy); }
+        // serrées, avec une ombre et un bord gris foncé qui séparent nettement les deux cartes
+        else if (t.mode === 'shadow') { card(t.hero[0], hx, hy, 0, 0, true); card(t.hero[1], hx + 26, hy, 0, 0, true); }
         else if (t.mode === 'cut') { card(t.hero[0], hx - 4, hy + 30, 0, 38); card(t.hero[1], hx + 72, hy + 30, 0, 38); x.fillStyle = '#2a2f3a'; x.fillRect(hx - 30, hy + 92, 210, 50); x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText('Moi  1 500', hx + 10, hy + 122); }
         else { card(t.hero[0], hx, hy); card(t.hero[1], hx + 76, hy); }
         if (t.mode === 'late' || t.mode === 'move') {}
@@ -52,7 +61,7 @@ const MODE = process.argv[2] || 'overlap';
       }, 100);
       return c.captureStream(10);
     };
-  }, MODE);
+  }, [MODE, !!process.env.TF_DUMP]);
   await p.goto('file://' + require('path').resolve(__dirname, '..', 'index.html') + '#outils'); await p.waitForTimeout(400);
   await p.click('.scr-manage summary'); await p.click('[data-s=pnew]'); await p.waitForTimeout(200);
   await p.click('[data-s=start]'); await p.waitForTimeout(1200);
@@ -62,7 +71,7 @@ const MODE = process.argv[2] || 'overlap';
   console.log('[' + MODE + '] détection :', (await p.textContent('.scr-msg')).slice(0, 150));
   await p.locator('.scr-view').screenshot({ path: SP + 'hole-' + MODE + '.png' });
   const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slots .pc')].map(e => e.getAttribute('aria-label')).join(', '), q: !document.querySelector('.scr-teach').hidden }));
-  if (MODE === 'overlap' || MODE === 'cut' || MODE === 'tilt') {
+  if (MODE === 'overlap' || MODE === 'cut' || MODE === 'tilt' || MODE === 'fan' || MODE === 'deep' || MODE === 'shadow') {
     // le tableau montre des cartes entières : l'outil y apprend les petits symboles de coin du site
     await p.evaluate(() => { window.__t.board = ['Ks', 'Qc', 'Th', '4d', '8s']; }); await p.waitForTimeout(14000);
     await p.evaluate(() => { window.__t.board = ['3c', '6h', 'Ad', 'Jc', '5s']; }); await p.waitForTimeout(14000);
@@ -82,6 +91,16 @@ const MODE = process.argv[2] || 'overlap';
   }
   console.log('[' + MODE + '] ' + ok + '/5 mains lues correctement | erreurs JS :', errs.length);
   const dbg = await p.evaluate(() => window.__tfDebug.filter(d => d.why !== 'ok').slice(0, 8));
-  dbg.forEach(d => console.log('   dbg', JSON.stringify(d).slice(0, 160)));
+  dbg.forEach(d => console.log('   dbg', JSON.stringify(d).slice(0, +(process.env.TF_DEBUG_LEN || 160))));
+  // images vues par le lecteur de cartes (TF_DUMP=motif cherché dans les infos)
+  if (process.env.TF_DUMP) {
+    const seen = new Set();
+    (await p.evaluate(() => window.__tfDump || [])).filter(e => new RegExp(process.env.TF_DUMP).test(e.why + ' ' + e.info)).forEach((e, i) => {
+      if (seen.has(e.info) || seen.size >= 6) return; seen.add(e.info);
+      const f = SP + 'dump-' + MODE + '-' + seen.size + '.png'; fs.writeFileSync(f, Buffer.from(e.img.split(',')[1], 'base64'));
+      console.log('   dump', f, e.why, e.info.slice(0, 300), JSON.stringify(e.boxes));
+    });
+  }
+  if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug)).filter(d => new RegExp(process.env.TF_DEBUG).test(d.why + ' ' + (d.rank || '') + ' ' + (d.toks || ''))).forEach(d => console.log('   all', JSON.stringify(d).slice(0, 700)));
   await b.close();
 })();
