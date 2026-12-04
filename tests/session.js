@@ -39,23 +39,27 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     window.__tfDebug = [];
     window.__t = { hero: ['Js', '9h'], board: [], pot: 30, call: 20, stack: 1460, bb: 20, btn: 1, backs: [], bets: {}, heroDim: false };
     navigator.mediaDevices.getDisplayMedia = async () => {
-      const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
+      // image partagée : définition C.res (dessin fait en 1280×800 puis mis à l'échelle), flou C.blur
+      const RES = C.res || [1280, 800], c = document.createElement('canvas'); c.width = RES[0]; c.height = RES[1];
       c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c); window.__tc = c;
-      const x = c.getContext('2d');
+      const c0 = RES[0] === 1280 && RES[1] === 800 && !C.blur ? c : document.createElement('canvas'); c0.width = 1280; c0.height = 800;
+      const x = c0.getContext('2d'), ox = c.getContext('2d');
       // grain fixe du tapis (bruit léger), calculé une fois
       const grain = document.createElement('canvas'); grain.width = 1280; grain.height = 800;
       { const g = grain.getContext('2d'), im = g.createImageData(1280, 800); let s = 7;
         for (let i = 0; i < im.data.length; i += 4) { s = (s * 1103515245 + 12345) & 0x7fffffff; const v = s % 2 ? 255 : 0; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = (s >> 8) % 14; }
         g.putImageData(im, 0, 0); }
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
+      // jeu « 4 couleurs » (C.four), police de la valeur (C.font), taille des cartes (C.cs)
+      const INK = C.four ? { s: '#151515', h: '#cc1f2b', d: '#1f4fd0', c: '#1d8a3a' } : { s: '#151515', h: '#cc1f2b', d: '#cc1f2b', c: '#151515' }, FONT = C.font || 'sans-serif', CS = C.cs || 1;
       const card = (str, X, Y, dim) => {
         x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
-        x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
+        x.fillStyle = INK[str[1]]; x.textAlign = 'center';
         const rk = str[0] === 'T' ? '10' : str[0];
-        x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39);
+        x.font = 'bold 20px ' + FONT; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39);
         if (C.faces && 'JQK'.includes(str[0])) {
           // figure : un portrait en couleur occupe presque toute la face, seul le coin reste blanc
-          const ink = RED[str[1]] ? '#cc1f2b' : '#151515', px0 = X + 18, py0 = Y + 5, pw = 42, ph = 82;
+          const ink = INK[str[1]], px0 = X + 18, py0 = Y + 5, pw = 42, ph = 82;
           x.fillStyle = '#e8b830'; x.fillRect(px0, py0, pw, ph);
           [[0, 1], [1, -1]].forEach(([k, d]) => {
             x.save(); x.translate(px0 + pw / 2, py0 + ph / 2); x.scale(d, d);
@@ -68,6 +72,12 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         } else { x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66); }
         x.textAlign = 'left';
         if (dim) { x.fillStyle = 'rgba(0,0,0,0.55)'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill(); }
+      };
+      // carte à la taille C.cs, coin haut gauche en (X, Y), penchée de rot degrés autour de son pied
+      const cardAt = (str, X, Y, dim, rot) => {
+        x.save(); x.translate(X, Y);
+        if (rot) { x.translate(32 * CS, 92 * CS); x.rotate(rot * Math.PI / 180); x.translate(-32 * CS, -92 * CS); }
+        x.scale(CS, CS); card(str, 0, 0, dim); x.restore();
       };
       const N = C.seats, SEATS = [], BTNS = [], BETS = [];
       for (let k = 1; k <= N; k++) {
@@ -116,16 +126,17 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         // bouton du donneur, plus petit au fond de la table
         { const [bx, by] = BTNS[t.btn], s = sc(by), r = 13 * s;
           if (C.dealer === 'grey') { x.fillStyle = 'rgba(205,215,210,0.62)'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.fillStyle = '#1a2a22'; }
+          else if (C.dealer === 'gold') { x.fillStyle = '#e0b84a'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.fillStyle = '#3a2a10'; }
           else if (C.dealer === 'red') { x.fillStyle = '#c8202a'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.fillStyle = '#fff'; }
           else { x.fillStyle = '#f4f4f4'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.strokeStyle = '#999'; x.stroke(); x.fillStyle = '#000'; }
           x.font = 'bold ' + Math.round(15 * s) + 'px sans-serif'; x.textAlign = 'center'; x.fillText('D', bx, by + 5 * s); x.textAlign = 'left'; }
-        t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
+        t.board.forEach((s, i) => cardAt(s, 640 - 32 * CS + 74 * CS * (i - 2), 376 - 46 * CS));
         if (t.hero) [0, 1].forEach(i => {
-          const X = 640 - (C.step || 72) / 2 - 32 + (C.step || 72) * i, Y = 555 - (C.raise && t.myTurn ? 12 : 0), pr = C.anim && t.dealAt ? (performance.now() - t.dealAt - i * 250) / 900 : 1;
-          if (pr >= 1) return card(t.hero[i], X, Y, t.heroDim);
+          const st = (C.step || 72) * CS, X = 640 - st / 2 - 32 * CS + st * i, Y = 601 - 46 * CS - (C.raise && t.myTurn ? 12 : 0), pr = C.anim && t.dealAt ? (performance.now() - t.dealAt - i * 250) / 900 : 1;
+          if (pr >= 1) return cardAt(t.hero[i], X, Y, t.heroDim, C.fan ? (i ? C.fan : -C.fan) : 0);
           if (pr < 0) return;
           // distribution : la carte part du centre de dos, grandit en venant vers toi, puis se retourne
-          const m = Math.min(1, pr / 0.6), cx = 640 + (X + 32 - 640) * m, cy = 300 + (Y + 46 - 300) * m, k = 0.5 + 0.5 * m;
+          const m = Math.min(1, pr / 0.6), cx = 640 + (X + 32 * CS - 640) * m, cy = 300 + (Y + 46 * CS - 300) * m, k = (0.5 + 0.5 * m) * CS;
           const fl = pr < 0.6 ? 1 : Math.cos((pr - 0.6) / 0.4 * Math.PI), face = fl < 0;
           x.save(); x.translate(cx, cy); x.scale(k * Math.max(0.05, Math.abs(fl)), k); x.translate(-32, -46);
           if (face) card(t.hero[i], 0, 0); else { x.fillStyle = '#9c1c2a'; x.beginPath(); x.roundRect(0, 0, 64, 92, 6); x.fill(); x.strokeStyle = '#e8d8d8'; x.lineWidth = 3; x.strokeRect(5, 5, 54, 82); x.lineWidth = 1; }
@@ -134,6 +145,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(String(t.stack), 600, 675);
         x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
         x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + t.call : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
+        if (c0 !== c) { ox.filter = C.blur ? 'blur(' + C.blur + 'px)' : 'none'; ox.drawImage(c0, 0, 0, RES[0], RES[1]); ox.filter = 'none'; }
       }, 100);
       return c.captureStream(10);
     };
