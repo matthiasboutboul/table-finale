@@ -22,6 +22,12 @@ const CASES = {
   redim: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', resize: { w: 960, h: 600, s: 0.75, dx: 0, dy: 0 }, want: ['Hijack', 'Bouton'] },
   // la fenêtre est élargie pendant la partie : la table reste centrée, avec des marges sur les côtés
   elargie: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', resize: { w: 1600, h: 860, s: 1, dx: 160, dy: 30 }, want: ['Hijack', 'Bouton'] },
+  // jeu à quatre couleurs : carreaux bleus, trèfles verts
+  quatre_couleurs: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', colors4: true, want: ['Hijack', 'Bouton'] },
+  // lettres françaises sur les cartes : R, D, V
+  lettres_fr: { felt: '#22603a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#2a4fd0', dealer: 'D', frRanks: true, want: ['Hijack', 'Bouton'] },
+  // page claire autour de la table, gros montants avec séparateur de milliers
+  fond_clair: { felt: '#2b6e4f', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', bg: '#eef0f3', ink: '#222', mult: 100, sep: ',', want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -43,18 +49,19 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       const SC = C.scale || 1, c = document.createElement('canvas'); c.width = Math.round(1280 * SC); c.height = Math.round(800 * SC);
       c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c); window.__tc = c;
       const x = c.getContext('2d');
-      const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
+      const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 }, COL4 = { s: '#151515', h: '#cc1f2b', d: '#1f5fd0', c: '#1d8a3a' }, FR = { K: 'R', Q: 'D', J: 'V' };
       const F = C.font || 'sans-serif';
       const card = (str, X, Y) => {
         x.fillStyle = C.face || '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
-        x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
-        const rk = str[0] === 'T' ? '10' : str[0];
+        x.fillStyle = C.colors4 ? COL4[str[1]] : RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
+        const rk = str[0] === 'T' ? '10' : C.frRanks && FR[str[0]] ? FR[str[0]] : str[0];
         if (C.style === 'center') { x.font = 'bold 34px ' + F; x.fillText(rk, X + 32, Y + 40); x.font = '32px ' + F; x.fillText(SY[str[1]], X + 32, Y + 76); }
         else if (C.style === 'inline') { x.textAlign = 'left'; x.font = 'bold 20px ' + F; x.fillText(rk, X + 5, Y + 22); const w = x.measureText(rk).width; x.font = '17px ' + F; x.fillText(SY[str[1]], X + 7 + w, Y + 22); x.textAlign = 'center'; x.font = '42px ' + F; x.fillText(SY[str[1]], X + 34, Y + 72); }
         else { x.font = 'bold 20px ' + F; x.fillText(rk, X + 12, Y + 21); x.font = '16px ' + F; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px ' + F; x.fillText(SY[str[1]], X + 38, Y + 66); }
         x.textAlign = 'left';
       };
-      const amt = v => C.unit === 'bb' ? (Math.round(v / window.__t.bb * 10) / 10).toString().replace('.', ',') + ' BB' : String(v);
+      const num = v => { const n = String(Math.round(v * (C.mult || 1))); return C.sep ? n.replace(/\B(?=(\d{3})+$)/g, C.sep) : n; };
+      const amt = v => C.unit === 'bb' ? (Math.round(v / window.__t.bb * 10) / 10).toString().replace('.', ',') + ' BB' : num(v);
       let SEATS = [[300, 175], [560, 120], [820, 120], [1000, 230]];
       let BTNS = [[380, 260], [640, 225], [900, 225], [960, 330], [745, 610]];
       if (C.seats) {
@@ -78,7 +85,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
         x.fill();
         x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
-        if (C.unit !== 'bb') x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + (t.bb / 2) + '/' + t.bb, 40, 40);
+        if (C.unit !== 'bb') { x.fillStyle = C.ink || '#fff'; x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + num(t.bb / 2) + '/' + num(t.bb), 40, 40); x.fillStyle = '#fff'; }
         x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + amt(t.pot), 580, 470);
         SEATS.forEach(([sx, sy], i) => {
           if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); }
@@ -94,7 +101,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
         if (C.heroScale) { const hs = C.heroScale; [0, 1].forEach(i => { x.save(); x.translate(640 - 64 * hs - 4 + i * (64 * hs + 8), 650 - 92 * hs); x.scale(hs, hs); card(t.hero[i], 0, 0); x.restore(); }); }
         else { card(t.hero[0], 572, 555); card(t.hero[1], 644, 555); }
-        x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
+        x.fillStyle = C.ink || '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
         if (C.buttons) {
           const en = C.lang === 'en', btn = (bx, col, txt) => { x.fillStyle = col; x.fillRect(bx, 700, 200, 50); x.fillStyle = '#fff'; x.font = 'bold 19px sans-serif'; x.fillText(txt, bx + 18, 732); };
           btn(320, '#6b6f78', en ? 'Fold' : 'Se coucher');

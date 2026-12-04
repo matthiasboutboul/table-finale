@@ -1979,7 +1979,12 @@ function parseAmount(txt) {
   const x = parseFloat((dec ? s.slice(0, last) : s).replace(/[.,]/g, '') + (dec ? '.' + s.slice(last + 1) : ''));
   return isFinite(x) ? x : null;
 }
-const liveNum = v => { const x = parseFloat(String(v == null ? '' : v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? x : null; };
+const liveNum = v => {
+  let t = String(v == null ? '' : v).replace(/\s/g, '');
+  // « 6,000 » ou « 12.500 » : séparateur de milliers, pas une virgule décimale
+  if (/^[1-9]\d{0,2}([.,]\d{3})+$/.test(t) && !(t.indexOf('.') >= 0 && t.indexOf(',') >= 0)) t = t.replace(/[.,]/g, '');
+  const x = parseFloat(t.replace(',', '.')); return isFinite(x) ? x : null;
+};
 const amtFmt = x => (x == null ? '—' : Math.abs(x - Math.round(x)) < 0.005 ? String(Math.round(x)) : fmt1(x));
 
 /* ---------- Lecture de l'écran : capture la fenêtre du site, apprend ses cartes et ses chiffres ---------- */
@@ -2475,7 +2480,26 @@ function mountScreenReader(host, api) {
       ox.drawImage(video, RX0, RY0, RX1 - RX0, RY1 - RY0, 0, 0, cw, ch);
       const oc2 = mk(cw, ch), ox2 = oc2.getContext('2d');
       const im = ox.getImageData(0, 0, cw, ch);
-      for (let i = 0; i < im.data.length; i += 4) { const r = im.data[i], g = im.data[i + 1], b = im.data[i + 2], v = Math.min(r, g, b) > 195 && Math.max(r, g, b) - Math.min(r, g, b) < 60 ? 0 : 255; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; }
+      // texte blanc seul ; les grandes plages blanches (page claire autour de la table, faces des cartes) restent en fond
+      const wm = new Uint8Array(cw * ch);
+      for (let i = 0, k = 0; i < im.data.length; i += 4, k++) { const r = im.data[i], g = im.data[i + 1], b = im.data[i + 2]; wm[k] = Math.min(r, g, b) > 195 && Math.max(r, g, b) - Math.min(r, g, b) < 60 ? 1 : 0; }
+      // une tache blanche plus haute qu'une lettre (ou très large) est un fond, pas du texte
+      const TH = Math.max(12, fh * rs * 0.08), stk = new Int32Array(cw * ch);
+      for (let k0 = 0; k0 < wm.length; k0++) {
+        if (wm[k0] !== 1) continue;
+        let sp = 0, x0 = cw, x1 = 0, y0 = ch, y1 = 0, q = 0; stk[sp++] = k0; wm[k0] = 2;
+        const memb = [];
+        while (sp) {
+          const k = stk[--sp], x = k % cw, y = (k - x) / cw; memb.push(k); q++;
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+          if (x > 0 && wm[k - 1] === 1) { wm[k - 1] = 2; stk[sp++] = k - 1; }
+          if (x < cw - 1 && wm[k + 1] === 1) { wm[k + 1] = 2; stk[sp++] = k + 1; }
+          if (y > 0 && wm[k - cw] === 1) { wm[k - cw] = 2; stk[sp++] = k - cw; }
+          if (y < ch - 1 && wm[k + cw] === 1) { wm[k + cw] = 2; stk[sp++] = k + cw; }
+        }
+        if (y1 - y0 + 1 > TH || x1 - x0 + 1 > TH * 3) for (let i = 0; i < memb.length; i++) wm[memb[i]] = 3;
+      }
+      for (let k = 0; k < wm.length; k++) im.data[k * 4] = im.data[k * 4 + 1] = im.data[k * 4 + 2] = wm[k] === 2 ? 0 : 255;
       ox2.putImageData(im, 0, 0);
       while (ocrBusy) await new Promise(r => setTimeout(r, 100));
       ocrBusy = true;
@@ -3009,7 +3033,10 @@ function mountScreenReader(host, api) {
     // « 1 » et « 0 » côte à côte : un 10
     toks.forEach((t, i) => { const n = toks[i + 1]; if (t.t === '1' && n && n.t === '0' && Math.abs(n.y0 - t.y0) < (t.y1 - t.y0) * 0.5) { t.t = '10'; t.x1 = n.x1; n.t = ''; } });
     // la valeur est toujours écrite en haut de la carte : on prend le texte sûr le plus haut (pas le gros symbole central, parfois lu « A »)
-    let rk = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65 && t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
+    const rkAll = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65);
+    let rk = rkAll.filter(t => t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
+    // un texte moins sûr écrit plus haut est sans doute la vraie valeur : on relit le coin plutôt que de garder ce qui est dessous
+    if (rk && toks.some(t => t !== rk && t.conf >= 35 && t.y1 <= rk.y0 + (rk.y1 - rk.y0) * 0.3 && (t.x0 + t.x1) / 2 < W * 0.6)) { info0.above = 1; rk = null; }
     if (!rk) {
       // seconde lecture : le coin en haut à gauche seul, agrandi (cartes « à coin » : petite valeur et gros symbole central)
       const cw = Math.min(W, Math.max(8, Math.round(W * 0.5), Math.round(H * 0.4))), ch = Math.max(8, Math.round(H * 0.42)), Z = 2, P1 = 16;
@@ -3072,20 +3099,36 @@ function mountScreenReader(host, api) {
         // avec un second caractère (10), on ne lit pas le premier seul : un 0 isolé se lirait « D »
         const boxes = [box];
         try {
-          await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'A23456789JQKTVDR10' });
+          await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'A23456789JQKTVDR10vk' });
           const seen = [];
           for (const box of boxes) {
             const bw = box[2] - box[0] + 1, bh = box[3] - box[1] + 1, Z = 48 / bh, P2 = 20;
             const tc = mk(Math.round(bw * Z) + P2 * 2, Math.round(bh * Z) + P2 * 2), tx = tc.getContext('2d');
             tx.fillStyle = '#fff'; tx.fillRect(0, 0, tc.width, tc.height); tx.imageSmoothingEnabled = true;
             tx.drawImage(gc, P0 + box[0], P0 + box[1], bw, bh, P2, P2, bw * Z, bh * Z);
-            const res = await w.recognize(tc, {}, { blocks: true, text: true });
-            const t0 = (res.data.words || []).map(x => ({ t: String(x.text || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), conf: x.confidence })).find(x => x.t in RANK_OCR && x.conf >= 60);
-            seen.push((res.data.words || []).map(x => x.text + ':' + Math.round(x.confidence)).join(' ') + ' [' + box.join(',') + ']');
+            // ligne de texte, puis caractère seul (une lettre isolée comme le V se lit mieux ainsi)
+            let t0 = null;
+            for (const psm of ['7', '10']) {
+              await w.setParameters({ tessedit_pageseg_mode: psm });
+              const res = await w.recognize(tc, {}, { blocks: true, text: true });
+              let ws = res.data.words || [];
+              if (!ws.length) (res.data.blocks || []).forEach(bk => (bk.paragraphs || []).forEach(pa => (pa.lines || []).forEach(li => (li.words || []).forEach(x => ws.push(x)))));
+              t0 = ws.map(x => ({ t: String(x.text || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), conf: x.confidence })).find(x => x.t in RANK_OCR && x.conf >= 60);
+              seen.push(psm + ':' + ws.map(x => x.text + ':' + Math.round(x.confidence)).join(' ') + ' [' + box.join(',') + ']');
+              if (t0) break;
+            }
             if (t0) { rk = { t: t0.t, x0: box[0], y0: box[1], x1: box[2], y1: box[3], conf: t0.conf }; break; }
           }
           info0.tight = seen.join(' / ');
         } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
+        // une lettre seule (V, K…) est parfois illisible pour le moteur : on garde la lecture de la carte entière
+        // si elle tombe pile sur ce caractère du haut
+        if (!rk) {
+          const b0 = box, inter = t => Math.max(0, Math.min(t.x1, b0[2]) - Math.max(t.x0, b0[0])) * Math.max(0, Math.min(t.y1, b0[3]) - Math.max(t.y0, b0[1]));
+          const area = t => Math.max(1, (t.x1 - t.x0) * (t.y1 - t.y0)), ba = (b0[2] - b0[0] + 1) * (b0[3] - b0[1] + 1);
+          const t1 = toks.filter(t => t.t in RANK_OCR && t.conf >= 45 && inter(t) >= Math.max(area(t), ba) * 0.5).sort((a, b) => b.conf - a.conf)[0];
+          if (t1) { rk = { t: t1.t, x0: b0[0], y0: b0[1], x1: b0[2], y1: b0[3], conf: t1.conf }; info0.tight += ' / repli ' + t1.t; }
+        }
       }
     }
     info0.toks = toks.map(t => t.t + ':' + Math.round(t.conf)).join(' ');
@@ -3164,7 +3207,7 @@ function mountScreenReader(host, api) {
       if (trunc) return a[1] >= 0.65 && a[1] - b[1] >= 0.1 ? { si: a[0], why: 'ok coupé' } : { si: null, why: 'symbole coupé' };
       // symbole minuscule (moins de 8 pixels de haut à l'écran) : forme trop floue, il faut un écart très net
       if (srcH < 8) return a[1] >= 0.7 && a[1] - b[1] >= 0.12 ? { si: a[0], why: 'ok minuscule', v } : { si: null, why: 'symbole minuscule' };
-      if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', m: a[1] - b[1], v };
+      if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) return { si: a[0], why: 'ok', a: a[1], m: a[1] - b[1], v };
       if (a[1] < 0.6) return { si: null, why: 'forme faible' };
       // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
       const row = f => {
@@ -3188,8 +3231,14 @@ function mountScreenReader(host, api) {
     info0.rank = rk.t; info0.cands = res.map(r => r.why + ':' + r.si).join(' | ');
     const picks = res.filter(r => r.si !== null);
     if (!picks.length) return dbg(res[0].why, null);
-    // les deux symboles se contredisent : on demande plutôt que de deviner
-    if (picks.some(r => r.si !== picks[0].si)) return dbg('contradiction', null);
+    // les deux symboles se contredisent : une forme très nette l'emporte sur une forme à peine reconnue, sinon on demande
+    if (picks.length === 2 && picks[0].si !== picks[1].si) {
+      const sure = r => r.why === 'ok' && r.a >= 0.9 && r.m >= 0.08, weak = r => r.why === 'ok' && r.a < 0.75 && r.m < 0.12;
+      const win = sure(picks[0]) && weak(picks[1]) ? picks[0] : sure(picks[1]) && weak(picks[0]) ? picks[1] : null;
+      if (!win) return dbg('contradiction', null);
+      info0.cands += ' → net ' + win.si;
+      return dbg('ok net', done(win.si));
+    }
     // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site
     symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
     return dbg(picks[0].why, done(picks[0].si));
