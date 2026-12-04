@@ -34,6 +34,10 @@ const CASES = {
   motifs: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#b0202e', dealer: 'D', pattern: true, avatars: true, want: ['Hijack', 'Bouton'] },
   // montants abrégés : « 73K », « 1.5K », « Blinds 500/1K »
   kilo: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', mult: 50, kfmt: true, want: ['Hijack', 'Bouton'] },
+  // faces de cartes en dégradé (blanc vers gris) avec une ombre portée
+  degrade: { felt: '#22603a', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', gradient: true, want: ['Hijack', 'Bouton'] },
+  // capture un peu floue (partage d'écran redimensionné)
+  flou: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', blur: 0.8, want: ['Hijack', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -58,7 +62,10 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 }, COL4 = { s: '#151515', h: '#cc1f2b', d: '#1f5fd0', c: '#1d8a3a' }, FR = { K: 'R', Q: 'D', J: 'V' };
       const F = C.font || 'sans-serif';
       const card = (str, X, Y) => {
-        x.fillStyle = C.face || '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
+        if (C.gradient) {
+          const g = x.createLinearGradient(X, Y, X + 30, Y + 92); g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#cfd3d8');
+          x.save(); x.shadowColor = 'rgba(0,0,0,0.55)'; x.shadowBlur = 8; x.shadowOffsetX = 3; x.shadowOffsetY = 4; x.fillStyle = g; x.beginPath(); x.roundRect(X, Y, 64, 92, 9); x.fill(); x.restore();
+        } else { x.fillStyle = C.face || '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill(); }
         x.fillStyle = C.colors4 ? COL4[str[1]] : RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
         const rk = str[0] === 'T' ? '10' : C.frRanks && FR[str[0]] ? FR[str[0]] : str[0];
         if (C.style === 'center') { x.font = 'bold 34px ' + F; x.fillText(rk, X + 32, Y + 40); x.font = '32px ' + F; x.fillText(SY[str[1]], X + 32, Y + 76); }
@@ -91,6 +98,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         x.setTransform(1, 0, 0, 1, 0, 0);
         x.fillStyle = C.bg || '#121418'; x.fillRect(0, 0, c.width, c.height);
         x.setTransform(V.s, 0, 0, V.s, V.dx, V.dy);
+        x.filter = C.blur ? 'blur(' + C.blur + 'px)' : 'none';
         x.fillStyle = C.felt; x.beginPath();
         if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
         x.fill();

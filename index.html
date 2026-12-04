@@ -2856,6 +2856,7 @@ function mountScreenReader(host, api) {
       const m = matchCard(smp);
       if (m) res.cards.push(m.c >= 0 ? m.c : null);
       else if (smp.bright < 0.22) res.cards.push(null);
+      else if (autoDone.has(fineKey(smp))) res.cards.push(autoDone.get(fineKey(smp)));
       else res.cards.push('?');
     }
     const used = new Set();
@@ -2890,16 +2891,25 @@ function mountScreenReader(host, api) {
     api.refresh();
   }
   function endTeach() { teach = null; teachBox.hidden = true; teachBox.innerHTML = ''; api.refresh(); }
+  // image mémorisée la plus proche ; si deux cartes différentes se ressemblent presque autant (image floue), on ne tranche pas
   function matchCard(smp) {
-    const cands = [];
-    for (const t of P().tpl) { const s1 = bestCos(smp.v, [t]).s; if (s1 >= 0.975) cands.push([s1, t]); }
-    cands.sort((a, b) => b[0] - a[0]);
-    for (const [, t] of cands) if (t.qd && bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s >= 0.97) return t;
-    return null;
+    const best = new Map();
+    for (const t of P().tpl) {
+      if (!t.qd || bestCos(smp.v, [t]).s < 0.975) continue;
+      const sd = bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s;
+      if (sd >= 0.97 && (!best.has(t.c) || sd > best.get(t.c)[0])) best.set(t.c, [sd, t]);
+    }
+    const r = [...best.values()].sort((a, b) => b[0] - a[0]);
+    if (!r.length) return null;
+    if (r.length > 1 && r[0][0] - r[1][0] < 0.012) return null;
+    return r[0][1];
   }
-  function learnCard(c, smp) {
+  function learnCard(c, smp, auto) {
     const p = P();
-    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < 0.975 || !t.qd || bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s < 0.97);
+    if (!auto) autoDone.clear();
+    // une correction efface les images d'autres cartes qui ressemblent à celle-ci ; une lecture automatique seulement les doublons exacts
+    const lim = auto ? 0.995 : 0.975, limd = auto ? 0.995 : 0.97;
+    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < lim || !t.qd || bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s < limd);
     const same = p.tpl.filter(t => t.c === c);
     if (same.length >= 6) p.tpl.splice(p.tpl.indexOf(same[0]), 1);
     const qd = quantVec(smp.vd);
@@ -3041,7 +3051,12 @@ function mountScreenReader(host, api) {
     // « 1 » et « 0 » côte à côte : un 10
     toks.forEach((t, i) => { const n = toks[i + 1]; if (t.t === '1' && n && n.t === '0' && Math.abs(n.y0 - t.y0) < (t.y1 - t.y0) * 0.5) { t.t = '10'; t.x1 = n.x1; n.t = ''; } });
     // la valeur est toujours écrite en haut de la carte : on prend le texte sûr le plus haut (pas le gros symbole central, parfois lu « A »)
-    const rkAll = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * 0.65);
+    // le gros symbole central (♠ ♦) se lit souvent « A » : un A écrit bas sur la carte n'est pas une valeur
+    // et une valeur a une silhouette de caractère : ni plus d'un tiers de la hauteur, ni étirée en hauteur
+    // (sinon le moteur a lu plusieurs formes d'un coup, comme la valeur et le petit symbole empilés)
+    const glyphOk = t => { const h = t.y1 - t.y0, w = Math.max(1, t.x1 - t.x0), mx = t.t === 'J' ? 3 : /^\d+$/.test(t.t) ? (t.t === '10' ? 1.6 : 2.4) : 1.9; return h <= H * 0.33 && h / w <= mx; };
+    const rkAll = toks.filter(t => t.t in RANK_OCR && (t.y0 + t.y1) / 2 < H * (t.t === 'A' ? 0.42 : 0.65) && glyphOk(t));
+    if (toks.some(t => t.t === 'A' && (t.y0 + t.y1) / 2 >= H * 0.42 && (t.y0 + t.y1) / 2 < H * 0.65)) info0.pipA = 1;
     let rk = rkAll.filter(t => t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
     // un texte moins sûr écrit plus haut est sans doute la vraie valeur : on relit le coin plutôt que de garder ce qui est dessous
     if (rk && toks.some(t => t !== rk && t.conf >= 35 && t.y1 <= rk.y0 + (rk.y1 - rk.y0) * 0.3 && (t.x0 + t.x1) / 2 < W * 0.6)) { info0.above = 1; rk = null; }
@@ -3252,11 +3267,14 @@ function mountScreenReader(host, api) {
     return dbg(picks[0].why, done(picks[0].si));
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
+  // lectures automatiques réussies, pour une image strictement identique (quand deux cartes se ressemblent trop pour les images mémorisées)
+  const autoDone = new Map(), fineKey = smp => quantVec(smp.vd).q.join(',') + '|' + autoKey(smp);
   function startAuto(smp, key) {
     autoBusy = true;
     autoCard(smp).then(c => {
       if (c == null) { autoFail.set(key, symGen); if (autoFail.size > 200) autoFail.delete(autoFail.keys().next().value); return; }
-      learnCard(c, smp);
+      learnCard(c, smp, true);
+      autoDone.set(fineKey(smp), c); if (autoDone.size > 100) autoDone.delete(autoDone.keys().next().value);
       autoNote = ' Dernière carte lue toute seule : ' + cardLabel(c) + '.';
       lastSig = ''; info();
     }).catch(() => { autoFail.set(key, symGen); }).finally(() => { autoBusy = false; });
