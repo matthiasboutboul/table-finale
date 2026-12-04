@@ -4045,8 +4045,10 @@ VIEWS.stats = root => {
     '<h2>À la table</h2><div class="panel">' + simStatsHTML() + '</div>' +
     '<h2>Aide en direct</h2><div class="panel" id="livehist">' + liveStatsHTML() + '</div>' +
     '<h2>Modules</h2><div class="mods">' + MODULES.map(modRow).join('') + '</div>' +
-    '<h2>Données</h2><p class="muted small">Ta progression est enregistrée dans ce navigateur, sur cet appareil.</p>' +
-    '<button class="btn ghost sm" id="reset">Effacer ma progression</button>';
+    '<h2>Données</h2><p class="muted small">Ta progression est enregistrée dans ce navigateur, sur cet appareil. Pour la retrouver ailleurs (téléphone, autre navigateur), sauvegarde-la dans un fichier puis restaure-la là-bas.</p>' +
+    '<div class="row"><button class="btn sm" id="bk-save">Sauvegarder toute ma progression</button><button class="btn ghost sm" id="bk-load">Restaurer une sauvegarde</button><input type="file" id="bk-file" accept=".json,application/json" hidden></div>' +
+    '<div class="bk-msg" aria-live="polite"></div>' +
+    '<button class="btn ghost sm" id="reset" style="margin-top:14px">Effacer ma progression</button>';
   const t = $('[data-train]', root);
   if (t) t.addEventListener('click', () => { trainerFilter = t.dataset.train; });
   const lh = $('#livehist', root);
@@ -4057,6 +4059,41 @@ VIEWS.stats = root => {
       if (h) { if (h.f === yes) delete h.f; else h.f = yes; Store.save(); lh.innerHTML = liveStatsHTML(); }
     }
     if (e.target.closest('[data-lclear]') && confirm('Effacer tout l\'historique des mains lues ?')) { Store.d.live = []; Store.save(); lh.innerHTML = liveStatsHTML(); }
+  });
+  // sauvegarde complète : progression, historique, réglages du coach et profils de sites, dans un seul fichier
+  const BK_KEYS = ['table-finale-v1', 'table-finale-ecran', 'table-finale-poche', 'table-finale-coach'];
+  const bkMsg = $('.bk-msg', root);
+  $('#bk-save', root).addEventListener('click', () => {
+    const data = {};
+    BK_KEYS.forEach(k => { try { const v = localStorage.getItem(k); if (v != null) data[k] = v; } catch (e) { /* ignoré */ } });
+    if (!data['table-finale-v1']) data['table-finale-v1'] = JSON.stringify(Store.d);
+    const blob = new Blob([JSON.stringify({ format: 'table-finale-sauvegarde', v: 1, date: new Date().toISOString(), data })], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'table-finale-sauvegarde-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    later(() => URL.revokeObjectURL(a.href), 1500);
+    bkMsg.innerHTML = '<p class="small">Fichier téléchargé. Garde-le précieusement : il contient toute ta progression.</p>';
+  });
+  $('#bk-load', root).addEventListener('click', () => $('#bk-file', root).click());
+  $('#bk-file', root).addEventListener('change', e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    f.text().then(txt => {
+      const j = JSON.parse(txt);
+      if (!j || j.format !== 'table-finale-sauvegarde' || !j.data || typeof j.data['table-finale-v1'] !== 'string') throw new Error('format');
+      JSON.parse(j.data['table-finale-v1']);
+      const when = j.date ? new Date(j.date).toLocaleString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'date inconnue';
+      bkMsg.innerHTML = '<div class="fb lim"><p>Remplacer ta progression actuelle par la sauvegarde du <b>' + esc(when) + '</b> ? Ce qui est enregistré ici sera remplacé.</p>' +
+        '<div class="row"><button class="btn sm" data-bk="ok">Remplacer</button><button class="btn ghost sm" data-bk="no">Annuler</button></div></div>';
+      bkMsg.onclick = ev => {
+        const b = ev.target.closest('[data-bk]'); if (!b) return;
+        if (b.dataset.bk === 'no') { bkMsg.innerHTML = ''; return; }
+        try { BK_KEYS.forEach(k => { if (typeof j.data[k] === 'string') localStorage.setItem(k, j.data[k]); }); }
+        catch (err) { bkMsg.innerHTML = '<p class="err">Impossible d\'écrire la sauvegarde dans ce navigateur (stockage plein ou bloqué).</p>'; return; }
+        location.reload();
+      };
+    }).catch(() => { bkMsg.innerHTML = '<p class="err">Ce fichier n\'est pas une sauvegarde de Table Finale.</p>'; });
   });
   const rb = $('#reset', root);
   let armed = false, tm = null;
