@@ -429,6 +429,25 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 .ptab th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 6px 8px; }
 .ptab td { padding: 8px 6px; border-top: 1px solid var(--line); }
 .pk-hint { color: var(--orange); }
+.desk-only { display: none; }
+.side-in { display: grid; gap: 10px; }
+.side-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.side-stats > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.side-stats b { display: block; font-family: var(--display); font-size: 28px; line-height: 1.1; }
+.side-stats span { font-size: 12px; color: var(--muted); }
+.side-card { margin: 0; }
+.side-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; font-size: 14px; }
+.side-row .bar { grid-column: 1 / -1; margin: 0 0 6px; }
+@media (min-width: 1100px) {
+  .v-parcours .wrap, .v-entrainer .wrap, .v-table .wrap { max-width: 1160px; }
+  .pc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 40px; align-items: start; }
+  .pc-side.desk-only { display: block; position: sticky; top: 84px; padding-top: 8px; }
+  .tb-setup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; align-items: start; }
+  .tb-setup > .panel:first-child { grid-row: span 3; }
+  .tb-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 28px; align-items: start; }
+  .tb-grid .felt { max-width: 600px; }
+  .tb-right { position: sticky; top: 84px; }
+}
 .icm-rows { display: grid; gap: 6px; }
 .icm-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center; }
 .icm-row input { min-height: 40px; }
@@ -1273,10 +1292,23 @@ function modRow(m) {
     '<span class="n">' + m.id + '</span><span><span class="t">' + esc(m.title) + '</span><br><span class="s">' + esc(m.sub) + '</span></span>' +
     '<span class="st">' + st + '</span></a>';
 }
+// colonne de raccourcis, affichée seulement sur grand écran
+function deskSide() {
+  const d = Store.d, nMine = mineDecisions().length, S = liveSessions();
+  const card = (href, ic, t, sub, attr) => '<a class="mod side-card" href="' + href + '"' + (attr || '') + '><span class="n">' + ic + '</span><span><span class="t">' + t + '</span><br><span class="s">' + sub + '</span></span></a>';
+  return '<aside class="pc-side desk-only"><div class="side-in">' +
+    '<div class="side-stats"><div><b>' + d.streak + '</b><span>série en cours</span></div><div><b>' + d.best + '</b><span>meilleure série</span></div></div>' +
+    card('#table', '♦&#xFE0E;', 'Jouer contre des bots', 'Tournoi à 6 ou partie rapide à 3, avec le coach.', ' data-fast="1"') +
+    card('#coach', '♚&#xFE0E;', 'Coach de poche', 'L\'aide en direct au téléphone, en deux touches.') +
+    card('#entrainer', '♥&#xFE0E;', 'Rejouer mes mains', nMine ? nMine + ' décision' + (nMine > 1 ? 's' : '') + ' de tes parties à rejouer.' : 'Tes décisions réelles deviendront des exercices.', ' data-train="mine"') +
+    (S.length ? card('#bilan', '▲&#xFE0E;', 'Bilan de session', 'Ta dernière session : ' + S[S.length - 1].hands.length + ' main' + (S[S.length - 1].hands.length > 1 ? 's' : '') + '.') : '') +
+    card('#outils', '♣&#xFE0E;', 'Outils', 'Équité, cotes, ICM et aide en direct.') +
+    '</div></aside>';
+}
 VIEWS.parcours = root => {
   const done = MODULES.filter(m => quizBest(m.id) >= 2).length;
   const next = MODULES.find(m => quizBest(m.id) < 2);
-  root.innerHTML =
+  root.innerHTML = '<div class="pc-layout"><div class="pc-main">' +
     '<section class="hero"><h1>Du premier tournoi à la <em>table finale</em>.</h1>' +
     '<p class="lede">Un parcours en quatre niveaux pour apprendre quand jouer, quand te coucher et pourquoi. Tu en es au niveau 1, débutant. Chaque module se termine par un quiz, chaque décision est expliquée avec les chiffres.</p>' +
     (next
@@ -1290,7 +1322,10 @@ VIEWS.parcours = root => {
     '<h2>Les niveaux suivants</h2><div class="ahead">' +
     LEVELS_AHEAD.map(l => '<div class="ahead-row"><span class="n">' + l.n + '</span><span><b>' + l.name + '</b> · à venir<br><span class="small">' + esc(l.topics) + '</span></span></div>').join('') +
     '</div>' +
-    '<p class="note">Les ranges de ce site sont des approximations simplifiées, inspirées des approches Nash et GTO, pas des sorties de solveur. Jetons fictifs uniquement. Ta progression est enregistrée dans ce navigateur.</p>';
+    '<p class="note">Les ranges de ce site sont des approximations simplifiées, inspirées des approches Nash et GTO, pas des sorties de solveur. Jetons fictifs uniquement. Ta progression est enregistrée dans ce navigateur.</p>' +
+    '</div>' + deskSide() + '</div>';
+  const tr = $('.pc-side [data-train]', root);
+  if (tr) tr.addEventListener('click', () => { trainerFilter = 'mine'; });
 };
 
 /* ============ VUE : COURS ============ */
@@ -1779,10 +1814,15 @@ function mountMine(host) {
 VIEWS.entrainer = root => {
   const nMine = mineDecisions().length;
   const chips = [['all', 'Tout']].concat(CAT_ORDER.map(c => [c, CAT_NAMES[c]]), [['mine', 'Mes mains' + (nMine ? ' (' + nMine + ')' : '')]]);
-  root.innerHTML =
+  const d0 = Store.d;
+  const precRows = CAT_ORDER.map(c => { const x = d0.stats[c] || { n: 0, ok: 0 }, a = x.n ? x.ok / x.n * 100 : 0; return '<div class="side-row"><span>' + esc(CAT_NAMES[c]) + '</span><b>' + (x.n ? fmt0(a) + ' %' : '—') + '</b><div class="bar"><i class="' + (a >= 80 ? 'hi' : a >= 60 ? 'mid' : 'low') + '" style="width:' + a + '%"></i></div></div>'; }).join('');
+  root.innerHTML = '<div class="pc-layout"><div class="pc-main">' +
     '<h1>Entraînement</h1><p class="muted">Des situations de tournoi tirées au hasard, corrigées avec les chiffres. Tes erreurs reviennent plus souvent. « Mes mains » te fait rejouer les décisions de tes vraies parties.</p>' +
     '<div class="chips" role="tablist">' + chips.map(c => '<button data-f="' + c[0] + '"' + (c[0] === trainerFilter ? ' class="on"' : '') + '>' + esc(c[1]) + '</button>').join('') + '</div>' +
-    '<div id="tr"></div>';
+    '<div id="tr"></div></div>' +
+    '<aside class="pc-side desk-only"><div class="side-in"><div class="side-stats"><div><b>' + d0.streak + '</b><span>série en cours</span></div><div><b>' + d0.best + '</b><span>meilleure série</span></div></div>' +
+    '<h3>Ta précision</h3>' + precRows + '<p class="small muted" style="margin-top:10px">Elle se met à jour quand tu changes de page.</p>' +
+    '<a class="btn ghost sm" href="#stats" style="margin-top:6px">Toutes mes stats</a></div></aside></div>';
   const host = $('#tr', root);
   const mount = el => (trainerFilter === 'mine' ? mountMine(el) : mountTrainer(el, { filter: trainerFilter }));
   mount(host);
@@ -4792,23 +4832,26 @@ function advicePre(h, p) {
     if (h.pre.callers > 0 || limpers > 0) return { skip: 'Pot à plusieurs joueurs : le coach ne note pas cette décision.' };
     const op = effPos(raiser.behindAtAct);
     const late = op === 'BTN' || op === 'SB' || op === 'CO';
-    const s3 = late ? SET_3BET_LATE : SET_3BET;
+    // en tête-à-tête, la grosse blinde défend bien plus large contre la petite blinde (le bouton)
+    const hu = h.n === 2 && p.pos === 'BB';
+    const s3 = hu ? topPercent(12) : late ? SET_3BET_LATE : SET_3BET;
     const hi = postOrder(h);
     const ip = hi.indexOf(p) > hi.indexOf(raiser);
-    const cp = CALL_PCT[op] + (p.pos === 'BB' ? 6 : 0) + (ip ? 3 : 0);
+    const cp = hu ? 55 : CALL_PCT[op] + (p.pos === 'BB' ? 6 : 0) + (ip ? 3 : 0);
     const in3 = s3.has(key), inCall = !in3 && pct <= cp, border = Math.abs(pct - cp) <= 3;
     const base = [
-      raiser.name + ' (' + PROFILES[raiser.profile].short + ') ouvre depuis ' + POS_FR[op] + '. Face à cette position, on continue avec environ ' + fmt0(cp) + ' % des mains.',
+      raiser.name + ' (' + PROFILES[raiser.profile].short + ') ouvre depuis ' + POS_FR[op] + '. ' + (hu ? 'En tête-à-tête, la grosse blinde défend large : environ ' + fmt0(cp) + ' % des mains continuent, les 12 % meilleures relancent.' : 'Face à cette position, on continue avec environ ' + fmt0(cp) + ' % des mains.'),
       handLine(key, pct)
     ];
     if (stackBB <= 18) {
-      const shoveSet = topPercent(RESHOVE_PCT[op]);
-      const inS = shoveSet.has(key), brd = Math.abs(pct - RESHOVE_PCT[op]) <= 2.5;
+      const rsPct = hu ? 28 : RESHOVE_PCT[op];
+      const shoveSet = topPercent(rsPct);
+      const inS = shoveSet.has(key), brd = Math.abs(pct - rsPct) <= 2.5;
       return {
         kind: 'vsopen',
         evaluate(a) {
           const k = actionKind(h, p, a);
-          const b2 = base.concat(['Avec ' + fmt0(stackBB) + ' BB, la bonne réponse face à une ouverture est de pousser ou de se coucher : environ ' + fmt0(RESHOVE_PCT[op]) + ' % des mains poussent.']);
+          const b2 = base.concat(['Avec ' + fmt0(stackBB) + ' BB, la bonne réponse face à une ouverture est de pousser ou de se coucher : environ ' + fmt0(rsPct) + ' % des mains poussent.']);
           if (k === 'allin' || k === 'raise') return inS ? ev('bon', 'Bon re-tapis.', b2) : brd ? ev('limite', 'Re-tapis limite.', b2) : ev('erreur', 'Re-tapis trop large.', b2);
           if (k === 'fold') return !inS ? ev('bon', 'Bon fold.', b2) : brd ? ev('limite', 'Fold limite.', b2) : ev('erreur', 'Tu aurais dû pousser.', b2);
           return p.pos === 'BB' && pct <= cp ? ev('limite', 'Call possible en BB.', b2.concat(['En grosse blinde, le prix réduit permet parfois de payer.'])) : ev('erreur', 'Payer est coincé.', b2.concat(['Avec un stack court, payer te laisse sans fold equity après le flop.']));
@@ -5138,7 +5181,7 @@ function tbSetupHTML() {
   const profs = Array.from(new Set(T.bots));
   return '<h1>La table</h1>' +
     '<p class="lede">Un tournoi complet à 6 joueurs contre des bots aux styles très différents. Tu joues, le coach note chacune de tes décisions et t\'explique pourquoi.</p>' +
-    '<div class="panel"><h3>1. Choisis ta table</h3><div class="tpicks">' +
+    '<div class="tb-setup"><div class="panel"><h3>1. Choisis ta table</h3><div class="tpicks">' +
     Object.keys(TABLES).map(k => '<button class="tpick' + (k === o.table ? ' on' : '') + '" data-act="table" data-v="' + k + '"><b>' + esc(TABLES[k].name) + '</b><span>' + esc(TABLES[k].desc) + '</span></button>').join('') +
     '</div></div>' +
     '<div class="panel"><h3>2. Tes adversaires</h3>' +
@@ -5149,7 +5192,7 @@ function tbSetupHTML() {
     '</div><p class="muted small">Les blindes montent toutes les ' + LEVEL_HANDS + ' mains. Plus le stack est court, plus les décisions se jouent au push ou fold.</p></div>') +
     '<div class="panel"><h3>4. Coach</h3><div class="seg">' +
     MODE_CHOICES.map(c => '<button data-act="mode" data-v="' + c[0] + '"' + (c[0] === o.mode ? ' class="on"' : '') + '>' + c[1] + '</button>').join('') +
-    '</div><p class="muted small">' + esc(MODE_CHOICES.find(c => c[0] === o.mode)[2]) + '</p></div>' +
+    '</div><p class="muted small">' + esc(MODE_CHOICES.find(c => c[0] === o.mode)[2]) + '</p></div></div>' +
     '<button class="btn" data-act="go">' + (T.fast ? 'Lancer la partie rapide' : 'Lancer le tournoi') + '</button>' +
     '<p class="note">' + (T.fast ? '3 joueurs, un seul gagnant : la partie se termine en tête-à-tête.' : '6 joueurs, mêmes stacks au départ, ' + PAID_PLACES + ' places payées : la 3e place est la bulle.') + ' Jetons fictifs. Le coach compare tes décisions à des ranges simplifiées et à l\'équité estimée contre la main adverse probable : c\'est un repère, pas un solveur. Il ne note pas les pots à plus de deux joueurs.</p>';
 }
@@ -5299,10 +5342,10 @@ function tbResultHTML(g, h) {
 
 function tbPlayHTML() {
   const g = TB.g, h = TB.h;
-  return tbHeadHTML(g, h) + tbFeltHTML(g, h) + tbHeroHTML(g, h) + tbActionsHTML(g, h) +
+  return '<div class="tb-grid"><div class="tb-left">' + tbHeadHTML(g, h) + tbFeltHTML(g, h) + '</div><div class="tb-right">' + tbHeroHTML(g, h) + tbActionsHTML(g, h) +
     (g.opts.mode === 'exam' && !h.done ? '<p class="muted small cnote">Mode examen : le coach commente à la fin.</p>' : '') +
     tbFbHTML() + tbResultHTML(g, h) +
-    '<div class="tb-foot"><button class="btn ghost sm" data-act="abandon">Abandonner le tournoi</button></div>';
+    '<div class="tb-foot"><button class="btn ghost sm" data-act="abandon">Abandonner le tournoi</button></div></div></div>';
 }
 
 /* ---------- Bilan ---------- */
