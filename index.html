@@ -3581,7 +3581,8 @@ function mountScreenReader(host, api) {
     if (!picks.length) return dbg(res[0].why, null);
     // un seul symbole, reconnu de justesse (♠ / ♣ ou ♥ / ♦ presque à égalité) alors que les symboles de ce site ne sont pas
     // encore appris (première image) : on demande plutôt que de risquer une erreur
-    if (picks.length === 1 && picks[0].why === 'ok' && picks[0].m < 0.1 && !picks[0].learned) return dbg('hésitation ' + picks[0].si, null);
+    // (une ressemblance très forte, au moins 0,9, n'est pas une hésitation même avec un écart un peu juste)
+    if (picks.length === 1 && picks[0].why === 'ok' && picks[0].m < 0.1 && picks[0].a < 0.9 && !picks[0].learned) return dbg('hésitation ' + picks[0].si, null);
     // les deux symboles se contredisent : une forme très nette l'emporte sur une forme à peine reconnue, sinon on demande
     if (picks.length === 2 && picks[0].si !== picks[1].si) {
       const sure = r => r.why === 'ok' && r.a >= 0.9 && r.m >= 0.08, weak = r => r.why === 'ok' && r.a < 0.75 && r.m < 0.12;
@@ -3593,7 +3594,7 @@ function mountScreenReader(host, api) {
     // carte sûre : on retient l'aspect de son petit symbole de coin pour ce site (pas après une lecture hésitante,
     // qui s'apprendrait elle-même et se confirmerait ensuite toute seule)
     // (deux symboles d'accord, le petit du coin et le grand du centre, ce n'est pas une hésitation)
-    const hesitant = picks.length === 1 && picks[0].why === 'ok' && (picks[0].a < 0.7 || picks[0].m < 0.1);
+    const hesitant = picks.length === 1 && picks[0].why === 'ok' && (picks[0].a < 0.7 || (picks[0].m < 0.1 && picks[0].a < 0.9));
     if (!hesitant) symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
     return dbg(picks[0].why, done(picks[0].si));
   }

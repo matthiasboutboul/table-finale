@@ -233,6 +233,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: window.__t.heroBtn, backs: window.__t.backs.map(() => 1) }); }); await p.waitForTimeout(9000);
   const s2 = await st();
   console.log('   debug :', JSON.stringify((await p.evaluate(() => window.__tfDebug)).filter(d => (d.why === 'amt' && d.k === 'pot') || /K/.test(d.toks || '')).slice(-6)));
+  if (process.env.TF_DEBUG_END) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG_END).test(e.why)).forEach(e => console.log('   fin', JSON.stringify(e).slice(0, 500)));
   const vdim = await p.evaluate(() => window.__tc.width + 'x' + window.__tc.height);
   if (C.seats && C.seats <= 2) console.log('   conseil main 2 :', JSON.stringify(await p.evaluate(() => ((document.querySelector('.live-act') || {}).innerText || '').slice(0, 260))));
   console.log('   main 2 (' + vdim + ') :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, C.want ? '| attendu : ' + C.want[1] : '', '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
