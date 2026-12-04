@@ -3634,10 +3634,12 @@ function mountScreenReader(host, api) {
     let rk = rkAll.filter(t => t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
     // un texte moins sûr écrit plus haut est sans doute la vraie valeur : on relit le coin plutôt que de garder ce qui est dessous
     if (rk && toks.some(t => t !== rk && t.conf >= 35 && t.y1 <= rk.y0 + (rk.y1 - rk.y0) * 0.3 && (t.x0 + t.x1) / 2 < W * 0.6)) { info0.above = 1; rk = null; }
-    // chiffre lu sans grande certitude parmi ceux qui se ressemblent (3 et 5, 6 et 8, 8 et 9 ; chiffres « elzéviriens »
-    // qui descendent sous la ligne, image floue) : une autre lecture doit le confirmer (coin agrandi, puis valeur seule) ;
-    // sans confirmation, on ne devine pas (on relira l'image suivante, ou on te demandera)
-    let weak = rk && rk.conf < 75 && /^[35689]$/.test(rk.t) ? rk : null, weakVs = null;
+    // valeur lue sans grande certitude (une Dame nette lue « 2 » à 60 %, un 5 en chiffres « elzéviriens » lu 3) :
+    // on la relit autrement (coin agrandi, puis valeur seule). Une relecture nettement plus sûre qui dit autre chose
+    // l'emporte ; un désaccord sans vainqueur, ou un chiffre qui se confond facilement (3/5, 6/8, 8/9) jamais confirmé,
+    // et on ne devine pas (on relira l'image suivante, ou on te demandera)
+    let weak = rk && rk.conf < 75 ? rk : null, weakVs = null;
+    const beats = (r, w) => r.conf >= 80 && r.conf >= w.conf + 15;
     if (weak) rk = null;
     if (!rk) {
       // seconde lecture : le coin en haut à gauche seul, agrandi (cartes « à coin » : petite valeur et gros symbole central)
@@ -3655,7 +3657,12 @@ function mountScreenReader(host, api) {
         info0.corner = ws.map(x => x.text + ':' + Math.round(x.confidence)).join(' ');
       } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
     }
-    if (weak && rk) { if (rk.t === weak.t) { rk = weak; weak = null; } else { weakVs = rk; rk = null; } }
+    if (weak && rk) {
+      if (rk.t === weak.t) rk = weak;
+      else if (beats(rk, weak)) info0.weak = weak.t + ':' + Math.round(weak.conf) + ' → ' + rk.t + ':' + Math.round(rk.conf);
+      else { weakVs = rk; rk = null; }
+      if (rk) weak = null;
+    }
     if (!rk && !weakVs) {
       // troisième lecture : la valeur seule, découpée au plus près (le petit symbole collé dessous la fait lire de travers)
       // seuil plus doux que pour les symboles (les traits fins d'un chiffre restent attachés), et image en gris pour le moteur de texte
@@ -3736,6 +3743,8 @@ function mountScreenReader(host, api) {
     }
     if (weak) {
       if (rk && rk.t === weak.t) rk = weak;
+      else if (rk && beats(rk, weak)) info0.weak = weak.t + ':' + Math.round(weak.conf) + ' → ' + rk.t + ':' + Math.round(rk.conf);
+      else if (!rk && !weakVs && !/^[35689]$/.test(weak.t)) { rk = weak; info0.weak = weak.t + ':' + Math.round(weak.conf) + ' seul'; }
       else { weakVs = weakVs || rk; info0.weak = weak.t + ':' + Math.round(weak.conf) + (weakVs ? ' / ' + weakVs.t + ':' + Math.round(weakVs.conf) : ' / non confirmé'); rk = null; }
     }
     info0.toks = toks.map(t => t.t + ':' + Math.round(t.conf)).join(' ');
