@@ -2073,7 +2073,9 @@ function framedArea(lab, id, c, W) {
   const w = c.x1 - c.x0 + 1, h = c.y1 - c.y0 + 1, rl = new Int32Array(h).fill(w), rr = new Int32Array(h).fill(-1), ct = new Int32Array(w).fill(h), cb = new Int32Array(w).fill(-1);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (lab[(c.y0 + y) * W + c.x0 + x] === id) { if (x < rl[y]) rl[y] = x; rr[y] = x; if (y < ct[x]) ct[x] = y; cb[x] = y; }
   let n = 0, top = 0, bot = 0, left = 0, right = 0;
-  const ty = Math.max(1, h * 0.06), tx = Math.max(1, w * 0.06);
+  // bord atteint à un cinquième de la boîte près : une carte penchée (en éventail) touche ses quatre côtés presque sur
+  // toute leur longueur, un anneau (avatar, minuterie) seulement sur leur partie centrale
+  const ty = Math.max(1, h * 0.2), tx = Math.max(1, w * 0.2);
   for (let y = 0; y < h; y++) { for (let x = rl[y]; x <= rr[y]; x++) if (y >= ct[x] && y <= cb[x]) n++; if (rl[y] <= tx) left++; if (rr[y] >= w - 1 - tx) right++; }
   for (let x = 0; x < w; x++) { if (ct[x] <= ty) top++; if (cb[x] >= h - 1 - ty) bot++; }
   return { n, sides: Math.min(top / w, bot / w, left / h, right / h) };
@@ -2261,21 +2263,24 @@ function mountScreenReader(host, api) {
   let stream = null, clockWin = window, loop = null, calib = null, drag = null, teach = null;
   let detectMsg = '', autoNote = '', autoBusy = false;
   const lastSym = new Map();
-  // un symbole appris : 400 valeurs, puis sa hauteur à l'écran en pixels. En tout petit, pique et trèfle ne se
-  // distinguent de façon sûre qu'à taille égale : on ne compare qu'à des symboles appris à une taille proche.
-  const symPack = (v, h) => { const a = Array.from(v, x => Math.round(x * 100) / 100); if (h) a.push(Math.round(h * 10) / 10); return a; };
+  // un symbole appris : 400 valeurs, puis sa hauteur à l'écran en pixels, puis l'inclinaison de sa carte. En tout petit,
+  // pique et trèfle ne se distinguent de façon sûre qu'à taille et inclinaison égales (une carte en éventail, redressée,
+  // n'a plus tout à fait le même dessin) : on ne compare qu'à des symboles appris dans les mêmes conditions.
+  const symPack = (v, h, t) => { const a = Array.from(v, x => Math.round(x * 100) / 100); if (h) { a.push(Math.round(h * 10) / 10); a.push(t || 0); } return a; };
   const symVec = q => (q.length > 400 ? q.slice(0, 400) : q);
-  const symNear = (q, h) => !(q.length > 400 && h && Math.abs(q[400] / h - 1) > 0.2);
+  const symNear = (q, h, t) => !(q.length > 400 && h && Math.abs(q[400] / h - 1) > 0.2) && !(t !== null && q.length > 401 && Math.abs(q[401] - (t || 0)) > 2);
   let symGen = 0;
   const symLearn = (si, list) => {
     if (!list || !list.length) return;
     const p = P(); p.suitSmall = p.suitSmall || {};
     const l = p.suitSmall[si] || (p.suitSmall[si] = []);
-    list.forEach(o => { l.push(symPack(o.v, o.h)); if (l.length > 12) l.shift(); });
+    list.forEach(o => { l.push(symPack(o.v, o.h, o.t)); if (l.length > 12) l.shift(); });
     symGen++; save();
   };
   // lectures ratées : on ne retente qu'après avoir appris un nouveau symbole sur ce site
   const autoFail = new Map(), failedNow = k => autoFail.has(k) && autoFail.get(k) === symGen;
+  // une lecture ratée depuis moins d'une seconde (carte encore en mouvement, distribution animée) : pas encore de question
+  const failAt = new Map(), failedLong = k => failedNow(k) && performance.now() - (failAt.get(k) || 0) >= 900;
   let lastDetect = null;
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
   let dealt = new Set(), handKey = '', btnHand = null, btnOwner = null, layout = null;
@@ -2333,8 +2338,16 @@ function mountScreenReader(host, api) {
       const on = G ? q[1] < 0.3 && Math.hypot(d[i] - G[0], d[i + 1] - G[1], d[i + 2] - G[2]) < GT : q[1] >= 0.25 && q[2] >= 0.15 && hueDist(q[0], hue) <= 22;
       if (on) { mask[y * FW + x] = 1; rows[y]++; cols[x]++; }
     }
-    // le tapis = la plus grande zone de sa couleur, rectangle ou ovale
-    const big = components(mask, FW, FH).sort((a, b) => b.n - a.n)[0];
+    // le tapis = la plus grande zone de sa couleur, rectangle ou ovale ; un tapis gris (qui s'assombrit souvent vers ses
+    // bords comme le fond d'écran) : la zone d'un seul tenant qui occupe le centre de l'image
+    const comps = components(mask, FW, FH);
+    let big = comps.slice().sort((a, b) => b.n - a.n)[0];
+    if (G && comps.length) {
+      const cnt = new Map();
+      for (let y = Math.round(FH * 0.35); y < FH * 0.65; y++) for (let x = Math.round(FW * 0.35); x < FW * 0.65; x++) { const l = comps.lab[y * FW + x]; if (l) cnt.set(l, (cnt.get(l) || 0) + 1); }
+      let bl = 0, bn = 0; cnt.forEach((v, l) => { if (v > bn) { bn = v; bl = l; } });
+      if (bl) big = comps[bl - 1];
+    }
     if (!big || big.n < FW * FH * 0.05) return null;
     const x0 = big.x0, x1 = big.x1, y0 = big.y0, y1 = big.y1;
     if (y1 - y0 < FH * 0.15 || x1 - x0 < FW * 0.15) return null;
@@ -2354,9 +2367,9 @@ function mountScreenReader(host, api) {
       p.amt.head = [hx0 / vw, (f.top + pr.head[0] * k) / vh, (hx1 - hx0) / vw, pr.head[1] * k / vh];
     } else if (pr.head) p.amt.head = R(pr.head);
     const area = [Math.max(0, f.left / vw - 0.03), Math.max(0, f.top / vh - 0.05), Math.min(1, (f.right - f.left) / vw + 0.06), Math.min(1, (f.bottom - f.top) / vh + 0.1)];
-    p.btn = pr.btn ? { r: R(pr.btn.box), tw: pr.btn.tw, th: pr.btn.th, t: pr.btn.t, area } : null;
-    p.sbB = pr.sbB ? { r: R(pr.sbB.box), tw: pr.sbB.tw, th: pr.sbB.th, t: pr.sbB.t, area } : null;
-    p.bbB = pr.bbB ? { r: R(pr.bbB.box), tw: pr.bbB.tw, th: pr.bbB.th, t: pr.bbB.t, area } : null;
+    p.btn = pr.btn ? { r: R(pr.btn.box), tw: pr.btn.tw, th: pr.btn.th, t: pr.btn.t, col: pr.btn.col, area } : null;
+    p.sbB = pr.sbB ? { r: R(pr.sbB.box), tw: pr.sbB.tw, th: pr.sbB.th, t: pr.sbB.t, col: pr.sbB.col, area } : null;
+    p.bbB = pr.bbB ? { r: R(pr.bbB.box), tw: pr.bbB.tw, th: pr.bbB.th, t: pr.bbB.t, col: pr.bbB.col, area } : null;
     p.seats = (pr.seats || []).map(R);
     return { k, cx, top: f.top, left: f.left, right: f.right, bottom: f.bottom };
   }
@@ -2372,9 +2385,16 @@ function mountScreenReader(host, api) {
     return n / (SCR_W * SCR_H);
   }
   // cartes blanches visibles (faces), en pixels de la capture
-  function whiteCards(f) {
-    const vw = video.videoWidth, vh = video.videoHeight, W = 800, H = Math.max(1, Math.round(vh * W / vw)), sc = vw / W, fh = f.bottom - f.top;
-    fcan.width = W; fcan.height = H; fctx.drawImage(video, 0, 0, W, H);
+  // Finesse : au moins celle de l'image entière ramenée à 800 points de large, et assez pour qu'une carte (cardH : sa
+  // hauteur attendue, en points de l'image partagée) en fasse 90 : le fin cadre blanc d'une figure reste visible même
+  // sur de petites cartes. Seuls le tapis et ses abords sont analysés, dans la limite de 1,6 million de points.
+  function whiteCards(f, cardH) {
+    const vw = video.videoWidth, vh = video.videoHeight, fh = f.bottom - f.top;
+    const X0 = Math.max(0, Math.floor(f.left - fh * 0.1)), Y0 = Math.max(0, Math.floor(f.top - fh * 0.1)), X1 = Math.min(vw, Math.ceil(f.right + fh * 0.1)), Y1 = Math.min(vh, Math.ceil(f.bottom + fh * 0.45));
+    if (X1 - X0 < 8 || Y1 - Y0 < 8) return [];
+    const base = 800 / vw, sc0 = Math.max(base, Math.min(1, 90 / (cardH || fh * 0.15), Math.sqrt(1.6e6 / ((X1 - X0) * (Y1 - Y0)))));
+    const W = Math.max(1, Math.round((X1 - X0) * sc0)), H = Math.max(1, Math.round((Y1 - Y0) * sc0)), sx = (X1 - X0) / W, sy = (Y1 - Y0) / H, sc = sy;
+    fcan.width = W; fcan.height = H; fctx.drawImage(video, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, W, H);
     const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); m[i] = mn > 190 && mx - mn < 50 ? 1 : 0; }
     const cs = components(m, W, H);
@@ -2385,9 +2405,9 @@ function mountScreenReader(host, api) {
       // autour du dessin et le coin de la valeur. Si ce cadre fait tout le tour, on compte la carte entière.
       if (n <= w * h * 0.5 && n >= w * h * 0.22 && w >= 6 && h * sc > fh * 0.05 && h * sc < fh * 0.35) {
         const fa = framedArea(cs.lab, k + 1, c, W);
-        if (fa.sides >= 0.6) n = fa.n;
+        if (fa.sides >= 0.85) n = fa.n;
       }
-      return { x0: c.x0 * sc, y0: c.y0 * sc, x1: (c.x1 + 1) * sc, y1: (c.y1 + 1) * sc, n: n * sc * sc };
+      return { x0: X0 + c.x0 * sx, y0: Y0 + c.y0 * sy, x1: X0 + (c.x1 + 1) * sx, y1: Y0 + (c.y1 + 1) * sy, n: n * sx * sy };
     })
       .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0; return h > fh * 0.05 && h < fh * 0.35 && c.n / (w * h) > 0.5 && c.x0 > f.left - fh * 0.1 && c.x1 < f.right + fh * 0.1 && c.y0 > f.top - fh * 0.1 && c.y1 < f.bottom + fh * 0.45; })
       .map(c => Object.assign(c, { w: c.x1 - c.x0, h: c.y1 - c.y0, cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, ar: (c.y1 - c.y0) / (c.x1 - c.x0) }));
@@ -2412,7 +2432,7 @@ function mountScreenReader(host, api) {
     const a = preset(), f = { left: L.left, right: L.right, top: L.top, bottom: L.bottom }, p = P();
     const vw = video.videoWidth, vh = video.videoHeight;
     const heroBox = [p.cards[0], p.cards[1]].filter(Boolean).map(z => [z[0] * vw, z[1] * vh, (z[0] + z[2]) * vw, (z[1] + z[3]) * vh]);
-    const singles = whiteCards(f).filter(c => c.ar >= 1.15 && c.ar <= 1.8 && !heroBox.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
+    const singles = whiteCards(f, heroBox.length ? heroBox[0][3] - heroBox[0][1] : undefined).filter(c => c.ar >= 1.15 && c.ar <= 1.8 && !heroBox.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
     const row = boardRow(singles, f);
     if (!row) return false;
     row.forEach((b, i) => { a.cards[2 + i] = toU(L, b[0], b[1], b[2], b[3]); });
@@ -2493,16 +2513,24 @@ function mountScreenReader(host, api) {
     let best = null;
     // un chiffre « 0 » est un anneau : son centre sombre est le fond qui l'entoure (même couleur, et pas plus sombre) ;
     // la lettre d'un jeton est de l'encre, nettement plus sombre que le fond même quand le tapis est gris foncé
-    const hole = (c, dark) => {
+    // (tint : sur un vrai disque plein, une lettre d'une autre teinte que le fond n'est pas un trou, même aussi sombre)
+    const hole = (c, dark, tint) => {
       const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2, ry = (c.y1 - c.y0 + 1) / 2;
       const L = i => d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
       let a = [0, 0, 0], n = 0, o = [0, 0, 0], m = 0; const ls = [];
       for (let y = Math.round(cy - ry * 0.5); y <= cy + ry * 0.5; y++) for (let x = Math.round(cx - rx * 0.5); x <= cx + rx * 0.5; x++) { const i = y * W + x; if (x < 0 || y < 0 || x >= W || y >= H || !dark(i)) continue; a[0] += d[i * 4]; a[1] += d[i * 4 + 1]; a[2] += d[i * 4 + 2]; n++; ls.push(L(i)); }
       for (let k = 0; k < 24; k++) { const t = k * Math.PI / 12, x = Math.round(cx + Math.cos(t) * rx * 1.35), y = Math.round(cy + Math.sin(t) * ry * 1.35); if (x < 0 || y < 0 || x >= W || y >= H) continue; const i = y * W + x; o[0] += d[i * 4]; o[1] += d[i * 4 + 1]; o[2] += d[i * 4 + 2]; m++; }
       if (!n || !m) return false;
+      // le centre même est de la couleur du jeton (l'intérieur d'un « D ») : une lettre, pas le trou d'un « 0 »
+      { const ci = Math.round(cx), cj = Math.round(cy); let lit = 0;
+        [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => { const x = ci + dx, y = cj + dy; if (x >= 0 && y >= 0 && x < W && y < H && !dark(y * W + x)) lit++; });
+        if (lit >= 3) return false; }
       ls.sort((p, q) => p - q);
       const oL = o[0] / m * 0.3 + o[1] / m * 0.59 + o[2] / m * 0.11;
-      return Math.hypot(a[0] / n - o[0] / m, a[1] / n - o[1] / m, a[2] / n - o[2] / m) < 45 && ls[Math.floor(ls.length * 0.2)] > oL - 18;
+      // même teinte aussi : une lettre brun foncé sur un jeton doré n'est pas le fond gris foncé, même si les deux sont sombres
+      const chroma = (v, k) => { const mu = (v[0] + v[1] + v[2]) / 3 / k; return v.map(x => x / k - mu); };
+      const ca = chroma(a, n), co = chroma(o, m);
+      return Math.hypot(a[0] / n - o[0] / m, a[1] / n - o[1] / m, a[2] / n - o[2] / m) < 45 && !(tint && Math.hypot(ca[0] - co[0], ca[1] - co[1], ca[2] - co[2]) >= 16) && ls[Math.floor(ls.length * 0.2)] > oL - 18;
     };
     // fermeture : bouche les traits fins qui coupent un jeton en deux (un mot écrit en travers, comme « DEALER »)
     const close = (src, r) => {
@@ -2530,10 +2558,10 @@ function mountScreenReader(host, api) {
       let dark = 0, tot = 0;
       for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; if (lum(y * W + x) < dth) dark++; }
       const dr = tot ? dark / tot : 0;
-      if (dr < 0.06 || dr > 0.6) return;
+      if (dr < 0.06 || dr > 0.75) return;
       if (!round(c, i => mk2[i])) return;
       // posé seul (pas un chiffre au milieu d'un montant) et une vraie lettre au centre (pas le trou d'un « 0 »)
-      if (!alone(c, i => m[i]) || hole(c, i => lum(i) < dth)) return;
+      if (!alone(c, i => m[i]) || hole(c, i => lum(i) < dth, !!mm)) return;
       const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
       if (!best || score > best.score) best = { score, x: cx - w / 2, y: cy - h / 2, w, h };
     });
@@ -2543,7 +2571,8 @@ function mountScreenReader(host, api) {
     const felt = (() => { const i = Math.round((f.top + f.bottom) / 2 / sc) * W + Math.round((f.left + f.right) / 2 / sc); return Q[i] || [0, 0, 0]; })();
     const hd = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
     const m2 = new Uint8Array(W * H);
-    for (let i = 0; i < W * H; i++) { const q = Q[i]; m2[i] = q[1] > 0.45 && q[2] > 0.35 && (hd(q[0], felt[0]) > 25 || felt[1] < 0.2) ? 1 : 0; }
+    // (de la teinte du tapis, un jeton rouge sur un tapis rouge, mais nettement plus lumineux que lui : compte aussi)
+    for (let i = 0; i < W * H; i++) { const q = Q[i]; m2[i] = q[1] > 0.45 && q[2] > 0.35 && (hd(q[0], felt[0]) > 25 || felt[1] < 0.2 || q[2] > felt[2] + 0.25) ? 1 : 0; }
     components(m2, W, H).forEach(c => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
       if (h < cardH * 0.18 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.2) return;
@@ -2555,6 +2584,11 @@ function mountScreenReader(host, api) {
       const onH = i => m2[i] && hd(Q[i][0], hue) < 20;
       // plein jusqu'aux deux tiers du rayon : un jeton de mise n'est souvent qu'un anneau coloré autour d'un nombre
       if (!round(c, onH, true) || !alone(c, onH)) return;
+      // un peu plus loin (deux rayons), encore de sa couleur tout autour : c'est un bout de fond d'un grand bouton coloré
+      // (« Suivre 40 » en blanc sur bleu), pas un jeton posé sur le tapis
+      { const cx0 = (c.x0 + c.x1) / 2, cy0 = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2, ry = (c.y1 - c.y0 + 1) / 2; let n = 0, t = 0;
+        for (let k = 0; k < 24; k++) { const a = k * Math.PI / 12, x = Math.round(cx0 + Math.cos(a) * rx * 2.2), y = Math.round(cy0 + Math.sin(a) * ry * 2.2); if (x < 0 || y < 0 || x >= W || y >= H) continue; t++; if (onH(y * W + x)) n++; }
+        if (t && n / t > 0.5) return; }
       let light = 0, tot = 0;
       for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; const q = Q[y * W + x]; if (q[2] > 0.8 && q[1] < 0.3) light++; }
       const lr = tot ? light / tot : 0;
@@ -2565,8 +2599,13 @@ function mountScreenReader(host, api) {
     if (best) return best;
     // jeton gris ou semi-transparent, plus sombre qu'un jeton blanc : nettement plus clair que le tapis, peu coloré,
     // avec une lettre sombre ; à confirmer en lisant sa lettre (relaxed)
-    const m3 = new Uint8Array(W * H), lim = Math.max(0.45, felt[2] + 0.18), rel = [];
-    for (let i = 0; i < W * H; i++) { const q = Q[i]; m3[i] = q[2] > lim && q[1] < 0.35 ? 1 : 0; }
+    // (clarté comparée en luminance : un tapis violet ou bleu, au bleu très fort, n'est pas si clair qu'il en a l'air)
+    const fi = Math.round((f.top + f.bottom) / 2 / sc) * W + Math.round((f.left + f.right) / 2 / sc);
+    const lumAt = i => (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) / 255;
+    // sur un tapis bien coloré, c'est l'absence de couleur qui distingue le jeton : il suffit qu'il ne soit pas sombre
+    // (le centre éclairé du tapis peut être presque aussi clair qu'un jeton gris posé près du bord, plus sombre)
+    const m3 = new Uint8Array(W * H), lim = felt[1] >= 0.4 ? 0.45 : Math.max(0.45, (d[fi * 4] === undefined ? felt[2] : lumAt(fi)) + 0.18), rel = [];
+    for (let i = 0; i < W * H; i++) { const q = Q[i]; m3[i] = lumAt(i) > lim && q[1] < 0.35 ? 1 : 0; }
     components(m3, W, H).forEach(c => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
       if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
@@ -2617,12 +2656,14 @@ function mountScreenReader(host, api) {
     const vw = video.videoWidth, vh = video.videoHeight, f = { left: L.left, right: L.right, top: L.top, bottom: L.bottom }, fh = L.bottom - L.top;
     const boardBoxes = P().cards.slice(2).filter(Boolean).map(z => [z[0] * vw, z[1] * vh, (z[0] + z[2]) * vw, (z[1] + z[3]) * vh]);
     const below = boardBoxes.length ? Math.max.apply(null, boardBoxes.map(b => b[3])) : L.top + fh * 0.45;
-    const rest = whiteCards(f).filter(c => c.cy > below && c.ar >= 0.5 && c.ar <= 1.8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3])).sort((x, y) => y.cy - x.cy);
+    const hz = a.cards[0] && a.cards[1] ? Math.max(a.cards[0][3], a.cards[1][3]) * L.k : boardBoxes.length ? boardBoxes[0][3] - boardBoxes[0][1] : 0;
+    const wc = whiteCards(f, hz || undefined);
+    const rest = wc.filter(c => c.cy > below && c.ar >= 0.5 && c.ar <= 1.8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3])).sort((x, y) => y.cy - x.cy);
     const ctr = h => [(h[0][0] + h[1][0] + h[1][2]) / 2, h[0][1] + h[0][3] / 2];
     // des cartes retournées à la place d'un adversaire (abattage) ne sont pas les tiennes
     const seatsPx = P().seats.map(z => [z[0] * vw, z[1] * vh, z[2] * vw, z[3] * vh]);
     const onSeat = h => { const c = ctr(h); return seatsPx.some(z => c[0] > z[0] - z[2] * 0.6 && c[0] < z[0] + z[2] * 1.6 && c[1] > z[1] - z[3] * 0.6 && c[1] < z[1] + z[3] * 1.6); };
-    const strips = whiteCards(f).filter(c => c.cy > below && c.ar > 1.8 && c.ar <= 8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
+    const strips = wc.filter(c => c.cy > below && c.ar > 1.8 && c.ar <= 8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3]));
     // la paire la plus proche de l'endroit habituel de tes cartes (au début : en bas, au centre)
     const cur = a.cards[0] && a.cards[1] ? [a.cards[0], a.cards[1]].map(z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k]) : null;
     // des cartes bien plus petites que les tiennes (celles qu'un adversaire montre en petit à côté de sa place,
@@ -2708,6 +2749,8 @@ function mountScreenReader(host, api) {
       // écran entier : la couleur dominante au centre peut être le fond d'écran (il touche les bords) ; on essaie alors
       // les autres couleurs de toute l'image et on garde une zone qui ne touche pas les bords et qui contient des cartes
       const edges = ff => [ff.left <= vw * 0.01, ff.top <= vh * 0.01, ff.right >= vw * 0.99, ff.bottom >= vh * 0.99].filter(Boolean).length;
+      // cartes posées sur une zone candidate : une tache plus large que haute compte pour deux (tes cartes serrées l'une sur l'autre)
+      const cardsOn = ff => whiteCards(ff, Infinity).filter(c => c.ar >= 0.5 && c.ar <= 1.8).reduce((a, c) => a + (c.ar < 1.15 ? 2 : 1), 0);
       if (bins[bi] && (!f || edges(f) >= 3)) {
         const all = new Array(36).fill(0), asum = new Array(36).fill(0), argb = Array.from({ length: 36 }, () => [0, 0, 0]);
         for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); if (q[1] >= 0.25 && q[2] >= 0.15) { const k = Math.floor(q[0] / 10) % 36; all[k]++; asum[k] += q[0]; argb[k][0] += d[i * 4]; argb[k][1] += d[i * 4 + 1]; argb[k][2] += d[i * 4 + 2]; } }
@@ -2717,7 +2760,7 @@ function mountScreenReader(host, api) {
           if (tried.some(j => Math.min(Math.abs(i - j), 36 - Math.abs(i - j)) <= 1)) continue;
           tried.push(i);
           const h2 = asum[i] / all[i], f2 = findFelt(h2);
-          if (!f2 || edges(f2) >= 3 || whiteCards(f2).filter(c => c.ar >= 0.5 && c.ar <= 1.8).length < 2) continue;
+          if (!f2 || edges(f2) >= 3 || cardsOn(f2) < 2) continue;
           bi = i; hue = h2; f = f2; bins[i] = all[i]; rgb[i] = argb[i];
           break;
         }
@@ -2734,9 +2777,9 @@ function mountScreenReader(host, api) {
         const gOrder = gb.map((v, i) => [v, i]).filter(a => a[0] > W * H * 0.25 * 0.08).sort((a, b) => b[0] - a[0]).slice(0, 3);
         grey: for (const [n, i] of gOrder) {
           const g = gs[i].map(v => Math.round(v / n));
-          for (const t of [40, 22]) {
+          for (const t of [70, 40, 22]) {
             const f2 = findFelt({ g, t });
-            if (!f2 || edges(f2) >= 3 || whiteCards(f2).filter(c => c.ar >= 0.5 && c.ar <= 1.8).length < 2) continue;
+            if (!f2 || edges(f2) >= 3 || cardsOn(f2) < 2) continue;
             f = f2; hue = { g, t }; feltCol = g;
             break grey;
           }
@@ -2762,8 +2805,12 @@ function mountScreenReader(host, api) {
       fcan.width = W2; fcan.height = H2; fctx.drawImage(video, 0, 0, W2, H2);
       d = fctx.getImageData(0, 0, W2, H2).data;
       const m = new Uint8Array(W2 * H2);
-      const backsOf = () => components(m, W2, H2, d).map(c => ({ x0: c.x0 * sc2, y0: c.y0 * sc2, x1: (c.x1 + 1) * sc2, y1: (c.y1 + 1) * sc2, n: c.n * sc2 * sc2, col: [c.r / c.n, c.g / c.n, c.b / c.n] }))
-        .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2; return h > cardH * 0.35 && h < cardH * 1.3 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > f.left && cx < f.right && cy > f.top && cy < f.bottom && !(cx > heroBox[0] && cx < heroBox[2] && cy > heroBox[1] && cy < heroBox[3]) && !inBoard({ cx, cy }); })
+      // (une forme à peu près carrée qui ne remplit pas son cadre est un jeton rond, comme le bouton du donneur, pas un dos
+      // de carte : un dos seul est plus haut que large, deux dos l'un sur l'autre remplissent leur cadre)
+      const discLike = c => { const w = c.x1 - c.x0 + 1, h = c.y1 - c.y0 + 1; return Math.abs(w - h) <= Math.max(w, h) * 0.2 && c.n / (w * h) < 0.82; };
+      const backsOf = () => components(m, W2, H2, d).filter(c => !discLike(c)).map(c => ({ x0: c.x0 * sc2, y0: c.y0 * sc2, x1: (c.x1 + 1) * sc2, y1: (c.y1 + 1) * sc2, n: c.n * sc2 * sc2, col: [c.r / c.n, c.g / c.n, c.b / c.n] }))
+        .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2; return h > cardH * 0.2 && (h > cardH * 0.35 || c.n / (w * h) > 0.85) && h < cardH * 1.3 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > f.left && cx < f.right && cy > f.top && cy < f.bottom && !(cx > heroBox[0] && cx < heroBox[2] && cy > heroBox[1] && cy < heroBox[3]) && !inBoard({ cx, cy }); })
+        .map(c => Object.assign(c, { small: c.y1 - c.y0 <= cardH * 0.35 }))
         .sort((a, b) => a.x0 - b.x0);
       for (let i = 0; i < W2 * H2; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = q[1] >= 0.35 && q[2] >= 0.25 && (typeof hue === 'object' || hueDist(q[0], hue) > 30) ? 1 : 0; }
       let backs = backsOf();
@@ -2776,9 +2823,12 @@ function mountScreenReader(host, api) {
       const seats = [];
       backs.forEach(c => {
         const s0 = seats.find(sg => Math.abs((sg.y0 + sg.y1) / 2 - (c.y0 + c.y1) / 2) < cardH * 0.4 && c.x0 - sg.x1 < (c.x1 - c.x0) * 0.6);
-        if (s0) { s0.x0 = Math.min(s0.x0, c.x0); s0.x1 = Math.max(s0.x1, c.x1); s0.y0 = Math.min(s0.y0, c.y0); s0.y1 = Math.max(s0.y1, c.y1); s0.cols.push(c.col); }
-        else seats.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, cols: [c.col] });
+        if (s0) { s0.x0 = Math.min(s0.x0, c.x0); s0.x1 = Math.max(s0.x1, c.x1); s0.y0 = Math.min(s0.y0, c.y0); s0.y1 = Math.max(s0.y1, c.y1); s0.cols.push(c.col); s0.small = s0.small && c.small; }
+        else seats.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, cols: [c.col], small: c.small });
       });
+      // des dos de cartes bien plus petits que les tiens (tes cartes agrandies) : seulement par deux, côte à côte ou
+      // l'un sur l'autre (pas un jeton isolé de la même taille)
+      for (let i = seats.length - 1; i >= 0; i--) { const sg = seats[i]; if (sg.small && sg.cols.length < 2 && (sg.x1 - sg.x0) / (sg.y1 - sg.y0) < 0.9) seats.splice(i, 1); }
       const allCols = seats.reduce((a, sg) => a.concat(sg.cols), []);
       const back = allCols.length ? [0, 1, 2].map(j => allCols.reduce((a, c) => a + c[j], 0) / allCols.length) : null;
       // 4) textes : deux lectures (image normale, puis texte blanc seul) avec la position de chaque mot
@@ -2902,7 +2952,7 @@ function mountScreenReader(host, api) {
       // disque autour d'un mot court (la pastille entière a souvent été lue comme un mot)
       const discOn = x => { const w0 = x.x1 - x.x0, m = Math.max(w0, x.h); return discSearch(x.x0 + w0 * 0.3, x.y0 + x.h * 0.3, x.x1 - w0 * 0.3, x.y1 - x.h * 0.3, m * 0.3, m * 0.9); };
       const areaPx = (f.right - f.left + vw * 0.06) * (f.bottom - f.top + vh * 0.1);
-      const markOf = (x, dsc) => { const side = dsc ? dsc.r * 2.3 : Math.max(x.x1 - x.x0, x.h) * 1.8, cx = dsc ? dsc.cx : (x.x0 + x.x1) / 2, cy = dsc ? dsc.cy : x.cy, bx = cx - side / 2, by = cy - side / 2, c = captureButton([bx / vw, by / vh, side / vw, side / vh], areaPx); return c ? { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t, at: [cx, cy] } : null; };
+      const markOf = (x, dsc) => { const side = dsc ? dsc.r * 2.3 : Math.max(x.x1 - x.x0, x.h) * 1.8, cx = dsc ? dsc.cx : (x.x0 + x.x1) / 2, cy = dsc ? dsc.cy : x.cy, bx = cx - side / 2, by = cy - side / 2, c = captureButton([bx / vw, by / vh, side / vw, side / vh], areaPx); return c ? { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t, col: c.col, at: [cx, cy] } : null; };
       // un vrai « D » (seul ou dans son rond) est à peu près carré ; « 10 » lu « D » sur un jeton de mise est bien plus large
       const sqD = x => x.x1 - x.x0 <= x.h * 1.3;
       let dW = toks.find(x => x.t === 'D' && sqD(x) && inFelt(x) && isolated(x) && onDisc(x)), dD = null;
@@ -2944,7 +2994,7 @@ function mountScreenReader(host, api) {
         if (ds) {
           const pad = ds.w * 0.15, bx = ds.x - pad, by = ds.y - pad, side = Math.max(ds.w, ds.h) + pad * 2;
           const c = captureButton([bx / vw, by / vh, side / vw, side / vh], areaPx);
-          if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t }; found.push('bouton du donneur'); }
+          if (c) { btn = { box: U(bx, by, side, side), tw: c.tw, th: c.th, t: c.t, col: c.col }; found.push('bouton du donneur'); }
         }
       }
       // toujours pas de bouton : une pastille juste à côté d'un nom (style « Boris (D) »), dont on lit la lettre seule
@@ -3186,7 +3236,7 @@ function mountScreenReader(host, api) {
     for (let i = 0; i < A.length; i++) A[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const o = y * FW; B[o + x] = (A[o + Math.max(0, x - 1)] + A[o + x] + A[o + Math.min(FW - 1, x + 1)]) / 3; }
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) A[y * FW + x] = (B[Math.max(0, y - 1) * FW + x] + B[y * FW + x] + B[Math.min(FH - 1, y + 1) * FW + x]) / 3;
-    return { F: A, FW, FH };
+    return { F: A, FW, FH, d };
   }
   // taille apparente du bouton par rapport au modèle : sur une table en perspective, il est plus petit au fond
   // de la table et plus grand près de toi. On cherche à la taille du modèle, à la dernière taille qui a marché
@@ -3208,8 +3258,15 @@ function mountScreenReader(host, api) {
       const f = BTN_F[m.rot] !== m.last ? BTN_F[m.rot] : BTN_F[(m.rot + 1) % BTN_F.length];
       tryF(f);
     }
-    if (!res || res.c < 0.75) return null;
-    m.last = res.f;
+    // le bouton a changé de place : au fond de la table il est plus petit (perspective), et à sa taille d'avant un jeton
+    // de mise de la même couleur peut lui ressembler ; on essaie alors toutes les tailles et on garde la meilleure
+    const sure = r => r && (r.c >= 0.75 || (r.c >= 0.7 && r.cd !== null && r.cd < 25));
+    if (sure(res) && m.at && Math.hypot(res.at[0] - m.at[0], res.at[1] - m.at[1]) > 0.02) {
+      const done = new Set(tries.concat([res.f]));
+      BTN_F.forEach(f => { if (!done.has(f)) tryF(f); });
+    }
+    if (!sure(res)) return null;
+    m.last = res.f; m.at = res.at;
     return res.at;
   }
   function matchButton(b, f) {
@@ -3226,7 +3283,8 @@ function mountScreenReader(host, api) {
     // les faces de cartes (blanches avec une lettre) ressemblent au bouton : on les exclut
     // (zones Poker Master : seulement le coin de la carte, d'où une marge large ; ailleurs, la carte entière)
     const pmZones = preset() && preset().kind === 'pm';
-    const no = p.cards.filter(Boolean).map(z => pmZones ? [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2] : [z[0] - z[2] * 0.1, z[1] - z[3] * 0.1, z[0] + z[2] * 1.1, z[1] + z[3] * 1.1]);
+    // (marge réduite : ton bouton est souvent posé tout contre tes cartes)
+    const no = p.cards.filter(Boolean).map(z => pmZones ? [z[0] - z[2] * 0.3, z[1] - z[3] * 0.3, z[0] + z[2] * 2.6, z[1] + z[3] * 2.2] : [z[0] - z[2] * 0.03, z[1] - z[3] * 0.03, z[0] + z[2] * 1.03, z[1] + z[3] * 1.03]);
     let tn = 0; for (let i = 0; i < n; i++) tn += T[i] * T[i]; tn = Math.sqrt(tn) || 1;
     let best = -1, bx = 0, by = 0;
     const cand = [];
@@ -3240,6 +3298,19 @@ function mountScreenReader(host, api) {
       const c = dot / (tn * Math.sqrt(vr));
       if (c > best) { best = c; bx = x; by = y; }
       if (c >= 0.55 && cand.length < 3000) cand.push([c, x, y]);
+    }
+    // en gris, un coin de tapis ou un jeton de mise peut ressembler au bouton autant que lui : on vérifie sa couleur
+    // (celle du disque central, retenue avec le modèle) et on passe au suivant si elle ne va pas
+    const colDist = (x, y) => {
+      let r = 0, gg = 0, bl = 0; for (let k = 0; k < n; k++) { const o = (y * FW + x + offs[k]) * 4; r += g.d[o]; gg += g.d[o + 1]; bl += g.d[o + 2]; }
+      r /= n; gg /= n; bl /= n; const [R, G, B] = b.col;
+      return [Math.hypot(r - R, gg - G, bl - B), Math.hypot(r - gg - (R - G), gg - bl - (G - B))];
+    };
+    const colOk = (x, y) => { if (!b.col || !g.d) return true; const [dd, dc] = colDist(x, y); return dd < 75 && dc < 45; };
+    if (best >= 0.55 && !colOk(bx, by)) {
+      cand.sort((a, b2) => b2[0] - a[0]);
+      const alt = cand.slice(0, 400).find(([c, x, y]) => colOk(x, y));
+      if (alt) { best = alt[0]; bx = alt[1]; by = alt[2]; } else best = -1;
     }
     // un jeton à moitié caché (une carte posée juste à côté, une mise qui déborde) : on le juge aussi sur chaque moitié
     if (best < 0.75 && cand.length) {
@@ -3256,11 +3327,12 @@ function mountScreenReader(host, api) {
           for (let q = 0; q < m; q++) { const v = F[o + offs[hf.ks[q]]]; sm += v; sq += v * v; dot += v * hf.Th[q]; }
           const vr = sq - sm * sm / m; if (vr < 1) return;
           const sc = dot / (hf.nn * Math.sqrt(vr)) - 0.1;
-          if (sc > best) { best = sc; bx = x; by = y; }
+          if (sc > best && colOk(x, y)) { best = sc; bx = x; by = y; }
         });
       });
     }
-    return { c: best, at: [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] };
+    const cd = b.col && g.d && best > 0 ? colDist(bx, by) : null;
+    return { c: best, at: [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]], cd: cd ? Math.max(cd[0], cd[1]) : null };
   }
   // modèle du bouton : 14 points de large, moins si la zone où on le cherchera est très grande par rapport à lui
   // (écran entier, grand écran) ; il est lu sur un petit morceau de l'image, flouté comme pour la recherche
@@ -3273,7 +3345,13 @@ function mountScreenReader(host, api) {
     const x0 = Math.round((z[0] - A[0]) * vw * s), y0 = Math.round((z[1] - A[1]) * vh * s), t = [];
     for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) t.push(g.F[(y0 + j) * g.FW + x0 + i] || 0);
     const m = t.reduce((a, b) => a + b, 0) / t.length;
-    return { r: z, tw, th, t: t.map(x => Math.round(x - m)) };
+    const R2 = (Math.min(tw, th) * 0.45) ** 2, col = [0, 0, 0]; let nc = 0;
+    for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
+      if ((i + 0.5 - tw / 2) ** 2 + (j + 0.5 - th / 2) ** 2 > R2) continue;
+      const o = ((y0 + j) * g.FW + x0 + i) * 4; if (g.d[o] === undefined) continue;
+      col[0] += g.d[o]; col[1] += g.d[o + 1]; col[2] += g.d[o + 2]; nc++;
+    }
+    return { r: z, tw, th, t: t.map(x => Math.round(x - m)), col: nc ? col.map(v => Math.round(v / nc)) : null };
   }
   const center = z => [z[0] + z[2] / 2, z[1] + z[3] / 2];
   function positionOf(btnAt, sbAt, bbAt) {
@@ -3384,11 +3462,24 @@ function mountScreenReader(host, api) {
     const bb = bboxOf(white, W0, H0); if (!bb) return null;
     const pic = pictureMask(white, W0, H0, bb);
     let n = 0, sr = 0, sg = 0, sb = 0;
-    for (let y = bb[1]; y <= bb[3]; y++) for (let xx = bb[0]; xx <= bb[2]; xx++) {
+    // seulement les petites taches d'encre posées entièrement dans le coin de la valeur (en haut à gauche : la valeur et
+    // le petit symbole), sur la face (entre le premier et le dernier point blanc de chaque ligne). Le portrait d'une
+    // figure, le tapis visible autour des coins arrondis et le coin d'une autre carte posée à côté teinteraient l'encre.
+    const cx1 = bb[0] + (bb[2] - bb[0]) * 0.4, cy1 = bb[1] + (bb[3] - bb[1]) * 0.45, ink = new Uint8Array(W0 * H0);
+    for (let y = bb[1]; y <= bb[3]; y++) {
+      let lo = -1, hi = -1;
+      for (let xx = bb[0]; xx <= bb[2]; xx++) if (white[y * W0 + xx]) { if (lo < 0) lo = xx; hi = xx; }
+      for (let xx = lo + 1; lo >= 0 && xx < hi; xx++) {
       if (pic && pic[y * W0 + xx]) continue;
       const i = (y * W0 + xx) * 4, q = hsv(d[i], d[i + 1], d[i + 2]);
-      if (q[2] < 0.55 || q[1] > 0.35) { n++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
+      if (q[2] < 0.55 || q[1] > 0.35) ink[y * W0 + xx] = 1;
+      }
     }
+    const bw = bb[2] - bb[0] + 1, bh = bb[3] - bb[1] + 1;
+    components(ink, W0, H0).forEach((c, k, cs) => {
+      if (c.x1 > cx1 || c.y1 > cy1 || c.x1 - c.x0 + 1 > bw * 0.3 || c.y1 - c.y0 + 1 > bh * 0.3) return;
+      for (let y = c.y0; y <= c.y1; y++) for (let xx = c.x0; xx <= c.x1; xx++) if (cs.lab[y * W0 + xx] === k + 1) { const i = (y * W0 + xx) * 4; n++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
+    });
     return n >= 6 ? [sr / n, sg / n, sb / n] : null;
   }
   function learnTint(si, t) {
@@ -3401,7 +3492,8 @@ function mountScreenReader(host, api) {
   // le symbole que désigne la teinte, quand ce site donne des teintes différentes aux couleurs
   function tintSuit(t, allowed) {
     if (!allowed || allowed.length !== 2) return null;
-    const T = P().tint || {}, D = (u, v) => Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
+    // écart de couleur seulement, pas de clarté : un petit symbole fin paraît gris, un gros paraît noir, c'est la même encre
+    const T = P().tint || {}, D = (u, v) => { const mu = (u[0] + u[1] + u[2]) / 3, mv = (v[0] + v[1] + v[2]) / 3; return Math.hypot(u[0] - mu - v[0] + mv, u[1] - mu - v[1] + mv, u[2] - mu - v[2] + mv); };
     const [a, b] = allowed;
     // les deux teintes sont connues : elles ne servent que si ce site les distingue vraiment
     if (T[a] && T[b]) {
@@ -3488,6 +3580,22 @@ function mountScreenReader(host, api) {
         if (q[0] < 70 || q[0] >= 290) { inkR[k] = 1; red++; } else if (q[0] >= 190) { inkBl[k] = 1; blu++; } else { inkG[k] = 1; grn++; }
       } else if (lum < 120) { inkB[k] = 1; blk++; }
     }
+    // lames sombres très allongées (le tapis vu entre deux cartes en éventail, une ombre, un trait de cadre) : ni valeur
+    // ni symbole, on les retire avant toute lecture
+    {
+      const all = new Uint8Array(W * H); for (let k = 0; k < W * H; k++) all[k] = inkR[k] | inkB[k] | inkBl[k] | inkG[k];
+      const cc = components(all, W, H);
+      cc.forEach((c, j) => {
+        const cw = c.x1 - c.x0 + 1, chh = c.y1 - c.y0 + 1;
+        if (!((chh > H * 0.25 && chh > cw * 3) || (cw > W * 0.4 && cw > chh * 4))) return;
+        info0.blade = (info0.blade || 0) + 1;
+        for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) {
+          const k = y * W + x; if (cc.lab[k] !== j + 1) continue;
+          if (inkR[k]) red--; if (inkB[k]) blk--; if (inkBl[k]) blu--; if (inkG[k]) grn--;
+          inkR[k] = inkB[k] = inkBl[k] = inkG[k] = 0;
+        }
+      });
+    }
     if (red + blk + blu + grn < W * H * 0.01) return dbg('3', null);
     const col = [['r', red], ['k', blk], ['b', blu], ['g', grn]].sort((a, b) => b[1] - a[1])[0][0];
     const isRed = col === 'r', ink = col === 'r' ? inkR : col === 'b' ? inkBl : col === 'g' ? inkG : inkB;
@@ -3524,6 +3632,11 @@ function mountScreenReader(host, api) {
     let rk = rkAll.filter(t => t.conf >= 60).sort((a, b) => a.y0 - b.y0 || b.conf - a.conf)[0];
     // un texte moins sûr écrit plus haut est sans doute la vraie valeur : on relit le coin plutôt que de garder ce qui est dessous
     if (rk && toks.some(t => t !== rk && t.conf >= 35 && t.y1 <= rk.y0 + (rk.y1 - rk.y0) * 0.3 && (t.x0 + t.x1) / 2 < W * 0.6)) { info0.above = 1; rk = null; }
+    // chiffre lu sans grande certitude parmi ceux qui se ressemblent (3 et 5, 6 et 8, 8 et 9 ; chiffres « elzéviriens »
+    // qui descendent sous la ligne, image floue) : une autre lecture doit le confirmer (coin agrandi, puis valeur seule) ;
+    // sans confirmation, on ne devine pas (on relira l'image suivante, ou on te demandera)
+    let weak = rk && rk.conf < 75 && /^[35689]$/.test(rk.t) ? rk : null, weakVs = null;
+    if (weak) rk = null;
     if (!rk) {
       // seconde lecture : le coin en haut à gauche seul, agrandi (cartes « à coin » : petite valeur et gros symbole central)
       const cw = Math.min(W, Math.max(8, Math.round(W * 0.5), Math.round(H * 0.4))), ch = Math.max(8, Math.round(H * 0.42)), Z = 2, P1 = 16;
@@ -3540,7 +3653,8 @@ function mountScreenReader(host, api) {
         info0.corner = ws.map(x => x.text + ':' + Math.round(x.confidence)).join(' ');
       } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
     }
-    if (!rk) {
+    if (weak && rk) { if (rk.t === weak.t) { rk = weak; weak = null; } else { weakVs = rk; rk = null; } }
+    if (!rk && !weakVs) {
       // troisième lecture : la valeur seule, découpée au plus près (le petit symbole collé dessous la fait lire de travers)
       // seuil plus doux que pour les symboles (les traits fins d'un chiffre restent attachés), et image en gris pour le moteur de texte
       const uni = new Uint8Array(W * H), gc = mk(W + P0 * 2, H + P0 * 2), gx = gc.getContext('2d'), gim = gx.createImageData(gc.width, gc.height);
@@ -3610,7 +3724,7 @@ function mountScreenReader(host, api) {
         } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
         // une lettre seule (V, K…) est parfois illisible pour le moteur : on garde la lecture de la carte entière
         // si elle tombe pile sur ce caractère du haut
-        if (!rk) {
+        if (!rk && !weak) {
           const b0 = box, inter = t => Math.max(0, Math.min(t.x1, b0[2]) - Math.max(t.x0, b0[0])) * Math.max(0, Math.min(t.y1, b0[3]) - Math.max(t.y0, b0[1]));
           const area = t => Math.max(1, (t.x1 - t.x0) * (t.y1 - t.y0)), ba = (b0[2] - b0[0] + 1) * (b0[3] - b0[1] + 1);
           const t1 = toks.filter(t => t.t in RANK_OCR && t.conf >= 45 && inter(t) >= Math.max(area(t), ba) * 0.5).sort((a, b) => b.conf - a.conf)[0];
@@ -3618,8 +3732,29 @@ function mountScreenReader(host, api) {
         }
       }
     }
+    if (weak) {
+      if (rk && rk.t === weak.t) rk = weak;
+      else { weakVs = weakVs || rk; info0.weak = weak.t + ':' + Math.round(weak.conf) + (weakVs ? ' / ' + weakVs.t + ':' + Math.round(weakVs.conf) : ' / non confirmé'); rk = null; }
+    }
     info0.toks = toks.map(t => t.t + ':' + Math.round(t.conf)).join(' ');
     if (!rk) return dbg('4', null);
+    // valeur coupée par le haut de l'image (carte soulevée, à moitié sortie de sa zone) : un bout de 9 se lit « J ».
+    // Une vraie valeur est toujours imprimée à distance du bord de la carte : on attend une image entière
+    {
+      let top = 0;
+      for (let y = 0; y < 2; y++) for (let x = Math.max(0, Math.floor(rk.x0)); x <= Math.min(W - 1, Math.ceil(rk.x1)); x++) { const k = y * W + x; if (inkR[k] || inkB[k] || inkBl[k] || inkG[k]) top++; }
+      // carte penchée (éventail) et soulevée : c'est son coin haut, là où est la valeur, qui sort de la zone ; le haut
+      // du caractère s'arrête alors net sur le bord de la face blanche, pas sur la marge blanche de la carte
+      let edge = 0, cols = 0;
+      const ix0 = Math.max(0, Math.floor(rk.x0)), ix1 = Math.min(W - 1, Math.ceil(rk.x1)), iy0 = Math.max(0, Math.floor(rk.y0)), iy1 = Math.min(H - 1, Math.ceil(rk.y1));
+      for (let x = ix0; x <= ix1; x++) {
+        let ty = -1; for (let y = iy0; y <= iy1; y++) { const k = y * W + x; if (inkR[k] || inkB[k] || inkBl[k] || inkG[k]) { ty = y; break; } }
+        if (ty < 0) continue; cols++;
+        const ya = ty - 1; if (ya >= 0 && (x < spanL[ya] || x > spanR[ya])) edge++;
+      }
+      if (edge >= Math.max(2, cols * 0.2)) info0.cutEdge = edge + '/' + cols;
+      if (top >= 2 || edge >= Math.max(2, cols * 0.2)) { info0.cutTop = top; smp.cutTop = 1; return dbg('valeur coupée', null); }
+    }
     // la boîte du texte englobe parfois aussi le symbole sous la valeur : on la resserre sur les taches qui commencent en haut
     {
       const h0 = rk.y1 - rk.y0, parts = components(ink, W, H).filter(c => c.n >= 6 && c.x1 >= rk.x0 - 2 && c.x0 <= rk.x1 + 2 && c.y1 >= rk.y0 - 2 && c.y0 <= rk.y1 + 2 && c.y0 <= rk.y0 + h0 * 0.3);
@@ -3663,7 +3798,7 @@ function mountScreenReader(host, api) {
       st.v = trunc ? null : v; st.h = srcH; dumpBoxes.push(ub.map(z => z + P0));
       if (trunc) info0['cut' + (isNearest ? 'N' : 'L')] = 1;
       // petit symbole du coin : on le compare d'abord à ceux déjà vus sur ce site à la même taille, dessinés pareil
-      const mine = si => (site[si] || []).filter(q => symNear(q, srcH)).map(symVec);
+      const mine = si => (site[si] || []).filter(q => symNear(q, srcH, info0.tilt)).map(symVec);
       const learned = allowed.length === 2 && allowed.every(si => mine(si).length);
       let lbest = null;
       if (!trunc && learned) {
@@ -3672,9 +3807,19 @@ function mountScreenReader(host, api) {
         const top = q => q.slice(0, 200);
         const sh = allowed.map(si => [si, Math.max.apply(null, mine(si).map(q => vcorr(top(v), top(q))))]).sort((a, b) => b[1] - a[1]);
         info0['ss' + (isNearest ? 'N' : 'L')] = ss.map(q => q[0] + ':' + q[1].toFixed(2)).join(' ') + ' / haut ' + sh.map(q => q[0] + ':' + q[1].toFixed(2)).join(' ');
-        if (ss[0][1] >= 0.8 && ss[0][1] - ss[1][1] >= 0.06) return { si: ss[0][0], why: 'coin appris', v };
+        if (ss[0][1] >= 0.8 && ss[0][1] - ss[1][1] >= 0.06) return { si: ss[0][0], why: 'coin appris', v, a: ss[0][1], m: ss[0][1] - ss[1][1] };
         // les deux symboles se ressemblent en entier (une tache et une tige) : le haut les sépare mieux
         if (ss[0][1] >= 0.8 && sh[0][0] === ss[0][0] && sh[0][1] >= 0.8 && sh[0][1] - sh[1][1] >= 0.08) return { si: ss[0][0], why: 'coin appris haut', v };
+      }
+      // symboles appris seulement sur des cartes inclinées autrement (l'autre carte de l'éventail) : on ne s'y fie
+      // qu'avec une ressemblance très nette et un grand écart
+      if (!trunc && !learned && allowed.length === 2) {
+        const any = si => (site[si] || []).filter(q => symNear(q, srcH, null)).map(symVec);
+        if (allowed.every(si => any(si).length)) {
+          const sa = allowed.map(si => [si, Math.max.apply(null, any(si).map(q => vcorr(v, q)))]).sort((a, b) => b[1] - a[1]);
+          info0['sx' + (isNearest ? 'N' : 'L')] = sa.map(q => q[0] + ':' + q[1].toFixed(2)).join(' ');
+          if (sa[0][1] >= 0.88 && sa[0][1] - sa[1][1] >= 0.15) return { si: sa[0][0], why: 'coin appris incliné', v };
+        }
       }
       // symboles de référence nets ; les petits flous ne servent qu'aux tout petits symboles, quand les nets hésitent
       suitRefs().forEach(ref => { if (!ref.small) sc[ref.si] = Math.max(sc[ref.si] === undefined ? -1 : sc[ref.si], vcorr(v, ref.v)); });
@@ -3747,7 +3892,7 @@ function mountScreenReader(host, api) {
     };
     const seeds = [nearest, largest].filter((c, i, arr) => c && arr.indexOf(c) === i);
     const res = seeds.map(c => Object.assign(judge(c, c === nearest), { near: c === nearest }));
-    lastSym.set(autoKey(smp), res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
+    lastSym.set(autoKey(smp), res.filter(x => x.v).map(x => ({ v: x.v, h: x.h, t: info0.tilt || 0 })));
     if (lastSym.size > 40) lastSym.delete(lastSym.keys().next().value);
     info0.rank = rk.t; info0.cands = res.map(r => r.why + ':' + r.si).join(' | ');
     const picks = res.filter(r => r.si !== null);
@@ -3759,7 +3904,14 @@ function mountScreenReader(host, api) {
     // les deux symboles se contredisent : une forme très nette l'emporte sur une forme à peine reconnue, sinon on demande
     if (picks.length === 2 && picks[0].si !== picks[1].si) {
       const sure = r => r.why === 'ok' && r.a >= 0.9 && r.m >= 0.08, weak = r => r.why === 'ok' && r.a < 0.75 && r.m < 0.12;
-      const win = sure(picks[0]) && weak(picks[1]) ? picks[0] : sure(picks[1]) && weak(picks[0]) ? picks[1] : null;
+      let win = sure(picks[0]) && weak(picks[1]) ? picks[0] : sure(picks[1]) && weak(picks[0]) ? picks[1] : null;
+      // un grand symbole (celui du centre) nettement reconnu l'emporte sur un symbole bien plus petit et peu sûr
+      // (un tout petit symbole de coin flou se lit facilement ♠ pour ♣)
+      if (!win) {
+        const big = picks[0].h >= picks[1].h ? picks[0] : picks[1], small = big === picks[0] ? picks[1] : picks[0];
+        const strong = r => r.a !== undefined && r.m !== undefined && (r.why === 'ok' ? r.a >= 0.9 : /^coin appris/.test(r.why) && r.a >= 0.97) && r.m >= 0.05;
+        if (big.h >= small.h * 2.5 && strong(big) && !(small.a >= 0.88)) win = big;
+      }
       if (!win) return dbg('contradiction', null);
       info0.cands += ' → net ' + win.si;
       return dbg('ok net', done(win.si));
@@ -3768,7 +3920,8 @@ function mountScreenReader(host, api) {
     // qui s'apprendrait elle-même et se confirmerait ensuite toute seule)
     // (deux symboles d'accord, le petit du coin et le grand du centre, ce n'est pas une hésitation)
     const hesitant = picks.length === 1 && picks[0].why === 'ok' && (picks[0].a < 0.7 || (picks[0].m < 0.1 && picks[0].a < 0.9));
-    if (!hesitant) symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h })));
+    // (une carte reconnue seulement par les symboles déjà appris ne leur apprend rien : une erreur s'y confirmerait toute seule)
+    if (!hesitant && !picks.every(r => /^coin appris/.test(r.why))) symLearn(picks[0].si, res.filter(x => x.v).map(x => ({ v: x.v, h: x.h, t: info0.tilt || 0 })));
     return dbg(picks[0].why, done(picks[0].si));
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
@@ -3777,7 +3930,11 @@ function mountScreenReader(host, api) {
   function startAuto(smp, key) {
     autoBusy = true;
     autoCard(smp).then(c => {
-      if (c == null) { autoFail.set(key, symGen); if (autoFail.size > 200) autoFail.delete(autoFail.keys().next().value); return; }
+      // valeur coupée par le haut (carte soulevée au-dessus de sa zone) : on relit la même carte, zone remontée
+      if (c == null && smp.cutTop) { const r = smp.r, dy = Math.min(r.sy, r.sh * 0.2); if (dy > 2) return autoCard(Object.assign({}, smp, { r: Object.assign({}, r, { sy: r.sy - dy }), cutTop: 0 })); }
+      return c;
+    }).then(c => {
+      if (c == null) { autoFail.set(key, symGen); failAt.set(key, performance.now()); if (autoFail.size > 200) { const k0 = autoFail.keys().next().value; autoFail.delete(k0); failAt.delete(k0); } return; }
       learnCard(c, smp, true);
       autoDone.set(fineKey(smp), c); if (autoDone.size > 100) autoDone.delete(autoDone.keys().next().value);
       autoNote = ' Dernière carte lue toute seule : ' + cardLabel(c) + '.';
@@ -3900,7 +4057,7 @@ function mountScreenReader(host, api) {
       if (!teach.manual && r.cards[teach.i] !== '?') endTeach();
     }
     if (!teach) {
-      const failed = unk.find(i => !skip.has('c' + i) && failedNow(autoKey(r.smps[i])));
+      const failed = unk.find(i => !skip.has('c' + i) && failedLong(autoKey(r.smps[i])));
       if (failed !== undefined) askTeach({ kind: 'card', i: failed, smp: r.smps[failed], key: autoKey(r.smps[failed]) });
       else if (r.unk && r.unk.kind !== 'card') askTeach(r.unk);
     }
@@ -3955,7 +4112,7 @@ function mountScreenReader(host, api) {
       if (calib.kind === 'cards') { a.cards[calib.i] = u; if (calib.i < 2) a.heroManual = true; if (calib.i < 6) { calib.i++; info(); } else finishCalib(); }
       else if (calib.kind === 'amt') { a.amt = a.amt || {}; a.amt[calib.key] = u; finishCalib(); }
       else if (calib.kind === 'seat') { (a.seats = a.seats || []).push(u); save(); info(); }
-      else { const c = captureButton(z, (layout.right - layout.left + vw * 0.06) * (layout.bottom - layout.top + vh * 0.1)); if (c) a.btn = { box: u, tw: c.tw, th: c.th, t: c.t }; seen.btnAt = null; finishCalib(); }
+      else { const c = captureButton(z, (layout.right - layout.left + vw * 0.06) * (layout.bottom - layout.top + vh * 0.1)); if (c) a.btn = { box: u, tw: c.tw, th: c.th, t: c.t, col: c.col }; seen.btnAt = null; finishCalib(); }
       layout = null;
       return;
     }
