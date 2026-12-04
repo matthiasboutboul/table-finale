@@ -28,6 +28,8 @@ const CASES = {
   lettres_fr: { felt: '#22603a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#2a4fd0', dealer: 'D', frRanks: true, want: ['Hijack', 'Bouton'] },
   // page claire autour de la table, gros montants avec séparateur de milliers
   fond_clair: { felt: '#2b6e4f', shape: 'rect', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D', bg: '#eef0f3', ink: '#222', mult: 100, sep: ',', want: ['Hijack', 'Bouton'] },
+  // 9 joueurs : tu te couches (tes cartes disparaissent) et deux adversaires du bas montrent les leurs à l'abattage
+  abattage: { felt: '#1d5e44', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D', seats: 8, btn: 2, showdown: true, want: ['UTG', 'Bouton'] },
   violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
@@ -88,7 +90,8 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         if (C.unit !== 'bb') { x.fillStyle = C.ink || '#fff'; x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + num(t.bb / 2) + '/' + num(t.bb), 40, 40); x.fillStyle = '#fff'; }
         x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + amt(t.pot), 580, 470);
         SEATS.forEach(([sx, sy], i) => {
-          if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); }
+          if (t.shown && t.shown[i]) t.shown[i].forEach((cs, j) => { x.save(); x.translate(sx - 8 + j * 46, sy - 10); x.scale(0.68, 0.68); card(cs, 0, 0); x.restore(); });
+          else if (t.backs[i]) { x.fillStyle = C.backs; x.fillRect(sx, sy, 32, 46); x.fillRect(sx + 36, sy, 32, 46); }
           x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText('Bot ' + (i + 1), sx + 8, sy - 8);
           if (C.busy) {
             // tapis sous le siège, mise devant lui (vers le centre) avec un jeton
@@ -99,7 +102,8 @@ const C = CASES[process.argv[2] || 'vert_fr'];
         });
         const [bx, by] = BTNS[t.btn]; x.fillStyle = '#fff'; x.beginPath(); x.arc(bx, by, 13, 0, 7); x.fill(); x.fillStyle = '#000'; x.font = 'bold 15px sans-serif'; x.fillText('D', bx - 5, by + 5);
         t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
-        if (C.heroScale) { const hs = C.heroScale; [0, 1].forEach(i => { x.save(); x.translate(640 - 64 * hs - 4 + i * (64 * hs + 8), 650 - 92 * hs); x.scale(hs, hs); card(t.hero[i], 0, 0); x.restore(); }); }
+        if (!t.hero) { /* couché : plus de cartes devant toi */ }
+        else if (C.heroScale) { const hs = C.heroScale; [0, 1].forEach(i => { x.save(); x.translate(640 - 64 * hs - 4 + i * (64 * hs + 8), 650 - 92 * hs); x.scale(hs, hs); card(t.hero[i], 0, 0); x.restore(); }); }
         else { card(t.hero[0], 572, 555); card(t.hero[1], 644, 555); }
         x.fillStyle = C.ink || '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(amt(t.stack), 600, 675);
         if (C.buttons) {
@@ -143,6 +147,13 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   console.log('   parole : mise à payer =', JSON.stringify((await st()).inp.call));
   await p.evaluate(() => { window.__t.call = 60; }); await p.waitForTimeout(3000);
   console.log('   ensuite :', s3.cards, '| question :', !(await p.locator('.scr-teach').isHidden()));
+  if (C.showdown) {
+    await p.evaluate(() => { Object.assign(window.__t, { hero: null, board: ['8s', '5c', 'Qs', 'Jc', '2d'], shown: { 0: ['Kh', 'Kd'], 7: ['5s', '5d'] } }); });
+    let worst = '';
+    for (let k = 0; k < 8; k++) { await p.waitForTimeout(1000); const c = (await st()).cards; if (/Roi de cœur|5 de pique/.test(c)) worst = c; }
+    console.log('   abattage : cartes des adversaires prises pour les tiennes ?', worst ? 'OUI → ' + worst : 'non');
+    await p.evaluate(() => { window.__t.shown = null; });
+  }
   if (C.resize) { await p.evaluate(v => { window.__t.view = v; }, C.resize); await p.waitForTimeout(1500); }
   await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: window.__t.heroBtn, backs: window.__t.backs.map(() => 1) }); }); await p.waitForTimeout(9000);
   const s2 = await st();

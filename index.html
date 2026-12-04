@@ -2394,12 +2394,15 @@ function mountScreenReader(host, api) {
     const boardBoxes = P().cards.slice(2).filter(Boolean).map(z => [z[0] * vw, z[1] * vh, (z[0] + z[2]) * vw, (z[1] + z[3]) * vh]);
     const below = boardBoxes.length ? Math.max.apply(null, boardBoxes.map(b => b[3])) : L.top + fh * 0.45;
     const rest = whiteCards(f).filter(c => c.cy > below && c.ar >= 0.5 && c.ar <= 1.8 && !boardBoxes.some(b => c.cx > b[0] && c.cx < b[2] && c.cy > b[1] && c.cy < b[3])).sort((x, y) => y.cy - x.cy);
-    const cands = heroCands(rest);
+    const ctr = h => [(h[0][0] + h[1][0] + h[1][2]) / 2, h[0][1] + h[0][3] / 2];
+    // des cartes retournées à la place d'un adversaire (abattage) ne sont pas les tiennes
+    const seatsPx = P().seats.map(z => [z[0] * vw, z[1] * vh, z[2] * vw, z[3] * vh]);
+    const onSeat = h => { const c = ctr(h); return seatsPx.some(z => c[0] > z[0] - z[2] * 0.6 && c[0] < z[0] + z[2] * 1.6 && c[1] > z[1] - z[3] * 0.6 && c[1] < z[1] + z[3] * 1.6); };
+    const cands = heroCands(rest).filter(h => !onSeat(h));
     if (!cands.length) { heroSeen = null; return false; }
     // la paire la plus proche de l'endroit habituel de tes cartes (au début : en bas, au centre)
     const cur = a.cards[0] && a.cards[1] ? [a.cards[0], a.cards[1]].map(z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k]) : null;
     const ref = cur ? [(cur[0][0] + cur[1][0] + cur[1][2]) / 2, cur[0][1] + cur[0][3] / 2] : [L.cx, L.bottom];
-    const ctr = h => [(h[0][0] + h[1][0] + h[1][2]) / 2, h[0][1] + h[0][3] / 2];
     const best = cands.slice().sort((x, y) => Math.hypot(ctr(x)[0] - ref[0], ctr(x)[1] - ref[1]) - Math.hypot(ctr(y)[0] - ref[0], ctr(y)[1] - ref[1]))[0];
     if (cur) {
       const same = best.every((b, i) => Math.abs(b[0] + b[2] / 2 - (cur[i][0] + cur[i][2] / 2)) < cur[i][2] * 0.25 && Math.abs(b[1] + b[3] / 2 - (cur[i][1] + cur[i][3] / 2)) < cur[i][3] * 0.25 && Math.abs(b[2] - cur[i][2]) < cur[i][2] * 0.3 && Math.abs(b[3] - cur[i][3]) < cur[i][3] * 0.3);
