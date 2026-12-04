@@ -6,7 +6,11 @@ const CASES = {
   vert_fr: { felt: '#1d6b3f', shape: 'oval', lang: 'fr', unit: 'chips', style: 'corner', backs: '#9c1c2a', dealer: 'D' },
   bleu_en: { felt: '#1f4f8f', shape: 'oval', lang: 'en', unit: 'chips', style: 'corner', backs: '#b8282e', dealer: 'D' },
   rouge_bb: { felt: '#7a1f2a', shape: 'rect', lang: 'fr', unit: 'bb', style: 'center', backs: '#2a4fd0', dealer: 'D' },
-  gris_en_bb: { felt: '#3b5f4a', shape: 'rect', lang: 'en', unit: 'bb', style: 'corner', backs: '#c02a8a', dealer: 'D' }
+  gris_en_bb: { felt: '#3b5f4a', shape: 'rect', lang: 'en', unit: 'bb', style: 'corner', backs: '#c02a8a', dealer: 'D' },
+  // 9 joueurs, valeur et petit symbole côte à côte, police à empattements, face crème ; le bouton est 3 places avant toi (UTG)
+  neuf_serif: { felt: '#173a5e', shape: 'oval', lang: 'en', unit: 'chips', style: 'inline', backs: '#4b4b4b', dealer: 'D', seats: 8, btn: 5, font: 'serif', face: '#f4efe1', want: ['UTG', 'Bouton'] },
+  // fond très sombre, tapis violet, cartes gris clair, 6 joueurs ; tu es la grosse blinde
+  violet_gris: { felt: '#4a2a6a', shape: 'rect', lang: 'fr', unit: 'chips', style: 'corner', backs: '#d0a020', dealer: 'D', seats: 5, btn: 3, font: 'sans-serif', face: '#dedede', bg: '#08090b', want: ['Grosse blinde', 'Bouton'] }
 };
 const C = CASES[process.argv[2] || 'vert_fr'];
 (async () => {
@@ -28,20 +32,33 @@ const C = CASES[process.argv[2] || 'vert_fr'];
       c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c);
       const x = c.getContext('2d');
       const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
+      const F = C.font || 'sans-serif';
       const card = (str, X, Y) => {
-        x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
+        x.fillStyle = C.face || '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
         x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
         const rk = str[0] === 'T' ? '10' : str[0];
-        if (C.style === 'center') { x.font = 'bold 34px sans-serif'; x.fillText(rk, X + 32, Y + 40); x.font = '32px sans-serif'; x.fillText(SY[str[1]], X + 32, Y + 76); }
-        else { x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66); }
+        if (C.style === 'center') { x.font = 'bold 34px ' + F; x.fillText(rk, X + 32, Y + 40); x.font = '32px ' + F; x.fillText(SY[str[1]], X + 32, Y + 76); }
+        else if (C.style === 'inline') { x.textAlign = 'left'; x.font = 'bold 20px ' + F; x.fillText(rk, X + 5, Y + 22); const w = x.measureText(rk).width; x.font = '17px ' + F; x.fillText(SY[str[1]], X + 7 + w, Y + 22); x.textAlign = 'center'; x.font = '42px ' + F; x.fillText(SY[str[1]], X + 34, Y + 72); }
+        else { x.font = 'bold 20px ' + F; x.fillText(rk, X + 12, Y + 21); x.font = '16px ' + F; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px ' + F; x.fillText(SY[str[1]], X + 38, Y + 66); }
         x.textAlign = 'left';
       };
       const amt = v => C.unit === 'bb' ? (Math.round(v / window.__t.bb * 10) / 10).toString().replace('.', ',') + ' BB' : String(v);
-      const SEATS = [[300, 175], [560, 120], [820, 120], [1000, 230]];
-      const BTNS = [[380, 260], [640, 225], [900, 225], [960, 330], [745, 610]];
+      let SEATS = [[300, 175], [560, 120], [820, 120], [1000, 230]];
+      let BTNS = [[380, 260], [640, 225], [900, 225], [960, 330], [745, 610]];
+      if (C.seats) {
+        // sièges répartis autour du tapis, dans le sens des aiguilles d'une montre après toi (en bas)
+        SEATS = []; BTNS = [];
+        for (let k = 1; k <= C.seats; k++) {
+          const a = (90 + k * 360 / (C.seats + 1)) * Math.PI / 180, sx = 640 + 470 * Math.cos(a), sy = 380 + 225 * Math.sin(a);
+          SEATS.push([Math.round(sx - 34), Math.round(sy - 23)]);
+          BTNS.push([Math.round(640 + 360 * Math.cos(a)), Math.round(380 + 150 * Math.sin(a))]);
+        }
+        BTNS.push([745, 610]);
+      }
+      window.__t.btn = C.btn != null ? C.btn : 1; window.__t.backs = SEATS.map(() => 1); window.__t.heroBtn = BTNS.length - 1;
       setInterval(() => {
         const t = window.__t;
-        x.fillStyle = '#121418'; x.fillRect(0, 0, 1280, 800);
+        x.fillStyle = C.bg || '#121418'; x.fillRect(0, 0, 1280, 800);
         x.fillStyle = C.felt; x.beginPath();
         if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
         x.fill();
@@ -68,7 +85,7 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slots .pc')].map(e => e.getAttribute('aria-label')).join(', '), inp: Object.fromEntries([...document.querySelectorAll('.live [data-f]')].map(i => [i.dataset.f, i.value])), tags: [...document.querySelectorAll('.auto-tag')].map(e => e.textContent).join(' ') }));
   await p.evaluate(() => { window.__t.board = ['Ks', 'Qd', '4c']; window.__t.pot = 200; window.__t.call = 60; }); await p.waitForTimeout(12000);
   const s1 = await st();
-  console.log('   flop :', s1.cards, '|', JSON.stringify(s1.inp), '|', s1.tags);
+  console.log('   flop :', s1.cards, '|', JSON.stringify(s1.inp), '|', s1.tags, C.want ? '| position attendue : ' + C.want[0] : '');
   // une question ouverte ? on y répond, comme le ferait le joueur
   const id = s => '23456789TJQKA'.indexOf(s[0]) * 4 + 'shdc'.indexOf(s[1]);
   const truth = { 0: window_t => window_t.hero[0] };
@@ -83,9 +100,9 @@ const C = CASES[process.argv[2] || 'vert_fr'];
   await p.evaluate(() => { Object.assign(window.__t, { board: ['8s', '5c', 'Qs', 'Jc'] }); }); await p.waitForTimeout(12000);
   const s3 = await st();
   console.log('   ensuite :', s3.cards, '| question :', !(await p.locator('.scr-teach').isHidden()));
-  await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: 4, backs: [1, 1, 1, 1] }); }); await p.waitForTimeout(9000);
+  await p.evaluate(() => { Object.assign(window.__t, { hero: ['Ad', '7h'], board: [], pot: 30, call: 20, btn: window.__t.heroBtn, backs: window.__t.backs.map(() => 1) }); }); await p.waitForTimeout(9000);
   const s2 = await st();
   console.log('   debug :', JSON.stringify((await p.evaluate(() => window.__tfDebug)).filter(d => (d.why === 'amt' && d.k === 'pot') || /K/.test(d.toks || '')).slice(-6)));
-  console.log('   main 2 :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
+  console.log('   main 2 :', s2.cards, '|', JSON.stringify(s2.inp), '|', s2.tags, C.want ? '| attendu : ' + C.want[1] : '', '| erreurs :', errs.length, errs.length ? '→ ' + [...new Set(errs)].slice(0, 3).join(' / ') : '');
   await b.close();
 })();
