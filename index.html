@@ -3028,6 +3028,8 @@ function mountScreenReader(host, api) {
   const ccan = mk(CARD_W, CARD_H), cctx = ccan.getContext('2d', { willReadFrequently: true });
   const ccan2 = mk(6, 8), cctx2 = ccan2.getContext('2d', { willReadFrequently: true });
   const dcan = mk(32, 16), dctx = dcan.getContext('2d', { willReadFrequently: true });
+  // coin de la valeur, en couleur : deux figures au même dessin (Roi de pique, Roi de carreau) ne diffèrent que par lui
+  const kcan = mk(12, 18), kctx = kcan.getContext('2d', { willReadFrequently: true });
   // tes cartes se soulèvent un peu quand c'est à toi de parler, ou se posent quelques pixels plus haut ou plus bas
   // d'une main à l'autre : la zone de lecture est recalée verticalement sur le bord haut de la face blanche,
   // pour ne pas lire une carte coupée en haut (là où est la valeur). Zones trouvées par la détection seulement :
@@ -3069,11 +3071,14 @@ function mountScreenReader(host, api) {
     dctx.drawImage(video, r.sx, r.sy, r.sw, r.sh * 0.45, 0, 0, 32, 16);
     const dd = dctx.getImageData(0, 0, 32, 16).data, D = new Float32Array(512);
     for (let i = 0; i < 512; i++) D[i] = dd[i * 4] * 0.3 + dd[i * 4 + 1] * 0.59 + dd[i * 4 + 2] * 0.11;
-    norm(L); norm(C); norm(D);
+    kctx.drawImage(video, r.sx, r.sy, r.sw * 0.36, r.sh * 0.45, 0, 0, 12, 18);
+    const kd = kctx.getImageData(0, 0, 12, 18).data, K = new Float32Array(12 * 18 * 3);
+    for (let i = 0, k = 0; i < kd.length; i += 4) { K[k++] = kd[i]; K[k++] = kd[i + 1]; K[k++] = kd[i + 2]; }
+    norm(L); norm(C); norm(D); norm(K);
     const v = new Float32Array(CARD_N);
     for (let i = 0; i < L.length; i++) v[i] = L[i] * 0.85;
     for (let i = 0; i < C.length; i++) v[L.length + i] = C[i] * 0.53;
-    return { v, vd: D, bright: bright / L.length, r };
+    return { v, vd: D, vk: K, bright: bright / L.length, r };
   }
   function sampleColor(z) {
     const r = px(z);
@@ -3347,7 +3352,10 @@ function mountScreenReader(host, api) {
     for (const t of P().tpl) {
       if (!t.qd || bestCos(smp.v, [t]).s < 0.975) continue;
       const sd = bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s;
-      if (sd >= 0.97 && (!best.has(t.c) || sd > best.get(t.c)[0])) best.set(t.c, [sd, t]);
+      // le coin de la valeur doit lui aussi correspondre (images mémorisées avant ce contrôle : sans coin)
+      const sk = t.qk ? bestCos(smp.vk, [{ q: t.qk, n: t.nk }]).s : 1;
+      
+      if (sd >= 0.97 && sk >= 0.988 && (!best.has(t.c) || sd > best.get(t.c)[0])) best.set(t.c, [sd, t]);
     }
     const r = [...best.values()].sort((a, b) => b[0] - a[0]);
     if (!r.length) return null;
@@ -3359,11 +3367,11 @@ function mountScreenReader(host, api) {
     if (!auto) autoDone.clear();
     // une correction efface les images d'autres cartes qui ressemblent à celle-ci ; une lecture automatique seulement les doublons exacts
     const lim = auto ? 0.995 : 0.975, limd = auto ? 0.995 : 0.97;
-    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < lim || !t.qd || bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s < limd);
+    p.tpl = p.tpl.filter(t => t.c === c || bestCos(smp.v, [t]).s < lim || !t.qd || bestCos(smp.vd, [{ q: t.qd, n: t.nd }]).s < limd || (t.qk && bestCos(smp.vk, [{ q: t.qk, n: t.nk }]).s < 0.95));
     const same = p.tpl.filter(t => t.c === c);
     if (same.length >= 6) p.tpl.splice(p.tpl.indexOf(same[0]), 1);
-    const qd = quantVec(smp.vd);
-    p.tpl.push(Object.assign({ c, qd: qd.q, nd: qd.n }, quantVec(smp.v)));
+    const qd = quantVec(smp.vd), qk = quantVec(smp.vk);
+    p.tpl.push(Object.assign({ c, qd: qd.q, nd: qd.n, qk: qk.q, nk: qk.n }, quantVec(smp.v)));
     save();
   }
   // lit une carte inconnue directement : la valeur par le moteur de texte, la couleur par l'encre, le symbole par sa forme
@@ -3765,7 +3773,7 @@ function mountScreenReader(host, api) {
   }
   const autoKey = smp => quantVec(smp.v).q.map(x => x >> 4).join('');
   // lectures automatiques réussies, pour une image strictement identique (quand deux cartes se ressemblent trop pour les images mémorisées)
-  const autoDone = new Map(), fineKey = smp => quantVec(smp.vd).q.join(',') + '|' + autoKey(smp);
+  const autoDone = new Map(), fineKey = smp => quantVec(smp.vd).q.join(',') + '|' + quantVec(smp.vk).q.join(',') + '|' + autoKey(smp);
   function startAuto(smp, key) {
     autoBusy = true;
     autoCard(smp).then(c => {
