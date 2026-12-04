@@ -1985,6 +1985,25 @@ function parseAmount(txt) {
   const x = parseFloat((dec ? s.slice(0, last) : s).replace(/[.,]/g, '') + (dec ? '.' + s.slice(last + 1) : ''));
   return isFinite(x) ? x : null;
 }
+// dans un nombre lu par le moteur de texte : O → 0, l / I → 1, a → 4, S → 5, B → 8… ; un S ou un s en tête suivi
+// d'un chiffre est le symbole $ (« S4,980 », « sa,980 »). Les unités en fin de nombre (« 1.5BB », « 2K ») restent.
+function fixDigits(txt) {
+  const Z = { O: '0', o: '0', D: '0', Q: '0' }, C = { l: '1', I: '1', i: '1', '|': '1', a: '4', A: '4', S: '5', s: '5', B: '8', Z: '2', z: '2', g: '9', b: '6', G: '6' };
+  const isD = ch => ch !== undefined && /[\d.,]/.test(ch), conf = ch => ch !== undefined && (ch in Z || ch in C);
+  return String(txt || '').split(/(\s+)/).map(w => {
+    if (!/\d/.test(w)) return w;
+    let x = w.replace(/^([^\w$€£]*)[$€£]/, '$1');
+    x = x.replace(/^([^\w]*)[sS](?=[sS][.,]+\d)/, '$1');
+    x = x.replace(/^([^\w]*)[sS]{1,2}(?=[\dOoDQlIi|aASBZzgbG])/, '$1');
+    const a = x.split('');
+    for (let i = 0; i < a.length; i++) {
+      const ch = a[i], prev = a[i - 1], next = a[i + 1];
+      if (ch in Z && (isD(prev) || isD(next))) a[i] = Z[ch];
+      else if (ch in C && (isD(next) || (conf(next) && isD(a[i + 2]))) && (i === 0 || isD(prev) || !/[A-Za-z]/.test(prev))) a[i] = C[ch];
+    }
+    return a.join('').replace(/(\d)[.,]+([.,])(?=\d)/g, '$1$2');
+  }).join('');
+}
 const liveNum = v => {
   let t = String(v == null ? '' : v).replace(/\s/g, '');
   const km = /^(\d[\d.,]*)([kKmM])$/.exec(t);
@@ -2022,6 +2041,19 @@ function hsv(r, g, b) {
 }
 const hueDist = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 // composantes connexes d'un masque (4-voisins) : boîtes englobantes et couleur moyenne
+// flou en boîte (rayon r) d'une image RVBA : un motif fin se fond dans sa couleur moyenne
+function blurRGBA(d, W, H, r) {
+  const out = new Uint8ClampedArray(d.length), W1 = W + 1, I = new Float64Array(W1 * (H + 1));
+  for (let ch = 0; ch < 3; ch++) {
+    for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += d[(y * W + x) * 4 + ch]; I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + row; } }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const xa = Math.max(0, x - r), xb = Math.min(W, x + r + 1), ya = Math.max(0, y - r), yb = Math.min(H, y + r + 1);
+      out[(y * W + x) * 4 + ch] = (I[yb * W1 + xb] - I[ya * W1 + xb] - I[yb * W1 + xa] + I[ya * W1 + xa]) / ((xb - xa) * (yb - ya));
+    }
+  }
+  for (let i = 3; i < d.length; i += 4) out[i] = 255;
+  return out;
+}
 function components(mask, W, H, rgba) {
   const lab = new Int32Array(W * H), out = [], st = [];
   for (let i0 = 0; i0 < W * H; i0++) {
@@ -2366,7 +2398,8 @@ function mountScreenReader(host, api) {
       const hx0 = f.left - 10 * k, hx1 = Math.min(f.left + 720 * k, cx + 30 * k);
       p.amt.head = [hx0 / vw, (f.top + pr.head[0] * k) / vh, (hx1 - hx0) / vw, pr.head[1] * k / vh];
     } else if (pr.head) p.amt.head = R(pr.head);
-    const area = [Math.max(0, f.left / vw - 0.03), Math.max(0, f.top / vh - 0.05), Math.min(1, (f.right - f.left) / vw + 0.06), Math.min(1, (f.bottom - f.top) / vh + 0.1)];
+    const ax0 = Math.max(0, f.left / vw - 0.12), ay0 = Math.max(0, f.top / vh - 0.05);
+    const area = [ax0, ay0, Math.min(1 - ax0, f.right / vw + 0.12 - ax0), Math.min(1 - ay0, f.bottom / vh + 0.05 - ay0)];
     p.btn = pr.btn ? { r: R(pr.btn.box), tw: pr.btn.tw, th: pr.btn.th, t: pr.btn.t, col: pr.btn.col, area } : null;
     p.sbB = pr.sbB ? { r: R(pr.sbB.box), tw: pr.sbB.tw, th: pr.sbB.th, t: pr.sbB.t, col: pr.sbB.col, area } : null;
     p.bbB = pr.bbB ? { r: R(pr.bbB.box), tw: pr.bbB.tw, th: pr.bbB.th, t: pr.bbB.t, col: pr.bbB.col, area } : null;
@@ -2398,7 +2431,7 @@ function mountScreenReader(host, api) {
     const d = fctx.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); m[i] = mn > 190 && mx - mn < 50 ? 1 : 0; }
     const cs = components(m, W, H);
-    return cs.map((c, k) => {
+    const raw = cs.map((c, k) => {
       const w = c.x1 - c.x0 + 1, h = c.y1 - c.y0 + 1;
       let n = c.n;
       // figure (Valet, Dame, Roi) : un dessin en couleur occupe presque toute la face, le blanc n'est qu'un cadre
@@ -2408,7 +2441,20 @@ function mountScreenReader(host, api) {
         if (fa.sides >= 0.85) n = fa.n;
       }
       return { x0: X0 + c.x0 * sx, y0: Y0 + c.y0 * sy, x1: X0 + (c.x1 + 1) * sx, y1: Y0 + (c.y1 + 1) * sy, n: n * sx * sy };
-    })
+    });
+    // figure dont le dessin touche les bords de la carte : sa face blanche est coupée en deux morceaux de même largeur,
+    // l'un au-dessus de l'autre ; réunis, ils redonnent la carte
+    raw.sort((a, b) => a.y0 - b.y0);
+    for (let i = 0; i < raw.length; i++) {
+      const a = raw[i]; if (!a) continue;
+      for (let j = i + 1; j < raw.length; j++) {
+        const b = raw[j], w = a.x1 - a.x0, tol = Math.max(2.5 * sx, w * 0.05);
+        if (!b || w < 6 * sx || Math.abs(a.x0 - b.x0) > tol || Math.abs(a.x1 - b.x1) > tol || b.y0 > a.y1 + w * 0.15 || b.y1 <= a.y1) continue;
+        if (Math.max(a.y1, b.y1) - a.y0 > w * 1.8) continue;
+        a.x0 = Math.min(a.x0, b.x0); a.x1 = Math.max(a.x1, b.x1); a.y1 = b.y1; a.n += b.n; raw[j] = null;
+      }
+    }
+    return raw.filter(Boolean)
       .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0; return h > fh * 0.05 && h < fh * 0.35 && c.n / (w * h) > 0.5 && c.x0 > f.left - fh * 0.1 && c.x1 < f.right + fh * 0.1 && c.y0 > f.top - fh * 0.1 && c.y1 < f.bottom + fh * 0.45; })
       .map(c => Object.assign(c, { w: c.x1 - c.x0, h: c.y1 - c.y0, cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, ar: (c.y1 - c.y0) / (c.x1 - c.x0) }));
   }
@@ -2422,10 +2468,19 @@ function mountScreenReader(host, api) {
       if (!best || Math.abs(g[0].cy - mid) < Math.abs(best[0].cy - mid)) best = g;
     });
     if (!best) return null;
-    const steps = best.slice(1).map((c, i) => c.x0 - best[i].x0).sort((a, b) => a - b), pitch = steps[(steps.length - 1) >> 1];
-    if (steps.some(st => Math.abs(st - pitch) > pitch * 0.25)) return null;
     const w = best.map(c => c.w).sort((a, b) => a - b)[best.length >> 1], h = best.map(c => c.h).sort((a, b) => a - b)[best.length >> 1];
-    return [0, 1, 2, 3, 4].map(i => [best[0].x0 + pitch * i, best[0].y0, w, h]);
+    // pas : l'écart le plus petit ; un écart double, c'est une carte du tableau non vue entre deux (une figure…)
+    let pitch = Math.min.apply(null, best.slice(1).map((c, i) => c.x0 - best[i].x0));
+    if (pitch > w * 1.7) pitch /= Math.round(pitch / (w * 1.12));
+    const idx = best.map(c => Math.round((c.x0 - best[0].x0) / pitch)), span = idx[idx.length - 1];
+    if (span > 4 || best.some((c, i) => Math.abs(c.x0 - best[0].x0 - idx[i] * pitch) > pitch * 0.25)) return null;
+    if (span > 0) pitch = (best[best.length - 1].x0 - best[0].x0) / span;
+    // la première carte vue n'est pas forcément la première du tableau : le tableau est à peu près centré sur le tapis
+    const cxF = (f.left + f.right) / 2, off = k => Math.abs(best[0].x0 + (2 - k) * pitch + w / 2 - cxF);
+    let k0 = 0;
+    for (let k = 1; k <= 4 - span; k++) if (off(k) < off(k0)) k0 = k;
+    if (off(0) - off(k0) < pitch * 0.8) k0 = 0;
+    return [0, 1, 2, 3, 4].map(i => [best[0].x0 + pitch * (i - k0), best[0].y0, w, h]);
   }
   const toU = (L, x, y, w, h) => [(x - L.cx) / L.k, (y - L.top) / L.k, w / L.k, h / L.k];
   function detectBoard(L) {
@@ -2539,12 +2594,18 @@ function mountScreenReader(host, api) {
       pass(src, a, 1, 0, true); pass(a, b, 0, 1, true); pass(b, a, 1, 0, false); pass(a, b, 0, 1, false);
       return b;
     };
+    // un jeton est un disque : presque rien de lui hors de l'ellipse inscrite dans son cadre
+    // (une petite carte blanche, comme celles d'un tableau des combinaisons, remplit les coins)
+    const corners = (c, j, lab) => { const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2, rx = (c.x1 - c.x0 + 1) / 2 + 0.25, ry = (c.y1 - c.y0 + 1) / 2 + 0.25; let out = 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === j && ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1) out++;
+      return out > c.n * 0.06; };
     for (const mm of [m, null]) {
       if (best) break;
       const mk2 = mm || close(m, 2);
-    components(mk2, W, H).forEach(c => {
+    const cc1 = components(mk2, W, H);
+    cc1.forEach((c, j1) => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
-      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
+      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25 || c.y1 - c.y0 + 1 < 7) return;
       if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
       if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
       const fill = c.n * sc * sc / (w * h);
@@ -2559,7 +2620,7 @@ function mountScreenReader(host, api) {
       for (let y = Math.round(c.y0 + (c.y1 - c.y0) * 0.25); y <= c.y0 + (c.y1 - c.y0) * 0.75; y++) for (let x = Math.round(c.x0 + (c.x1 - c.x0) * 0.25); x <= c.x0 + (c.x1 - c.x0) * 0.75; x++) { tot++; if (lum(y * W + x) < dth) dark++; }
       const dr = tot ? dark / tot : 0;
       if (dr < 0.06 || dr > 0.75) return;
-      if (!round(c, i => mk2[i])) return;
+      if (!round(c, i => mk2[i]) || corners(c, j1 + 1, cc1.lab)) return;
       // posé seul (pas un chiffre au milieu d'un montant) et une vraie lettre au centre (pas le trou d'un « 0 »)
       if (!alone(c, i => m[i]) || hole(c, i => lum(i) < dth, !!mm)) return;
       const score = -Math.abs(fill - 0.7) - Math.abs(dr - 0.25);
@@ -2573,9 +2634,10 @@ function mountScreenReader(host, api) {
     const m2 = new Uint8Array(W * H);
     // (de la teinte du tapis, un jeton rouge sur un tapis rouge, mais nettement plus lumineux que lui : compte aussi)
     for (let i = 0; i < W * H; i++) { const q = Q[i]; m2[i] = q[1] > 0.45 && q[2] > 0.35 && (hd(q[0], felt[0]) > 25 || felt[1] < 0.2 || q[2] > felt[2] + 0.25) ? 1 : 0; }
-    components(m2, W, H).forEach(c => {
+    const cc2 = components(m2, W, H);
+    cc2.forEach((c, j2) => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
-      if (h < cardH * 0.18 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.2) return;
+      if (h < cardH * 0.18 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.2 || c.y1 - c.y0 + 1 < 7 || corners(c, j2 + 1, cc2.lab)) return;
       if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
       if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
       // teinte du jeton : celle de ses pixels, qui doit être uniforme sur le pourtour
@@ -2606,9 +2668,10 @@ function mountScreenReader(host, api) {
     // (le centre éclairé du tapis peut être presque aussi clair qu'un jeton gris posé près du bord, plus sombre)
     const m3 = new Uint8Array(W * H), lim = felt[1] >= 0.4 ? 0.45 : Math.max(0.45, (d[fi * 4] === undefined ? felt[2] : lumAt(fi)) + 0.18), rel = [];
     for (let i = 0; i < W * H; i++) { const q = Q[i]; m3[i] = lumAt(i) > lim && q[1] < 0.35 ? 1 : 0; }
-    components(m3, W, H).forEach(c => {
+    const cc3 = components(m3, W, H);
+    cc3.forEach((c, j3) => {
       const w = (c.x1 - c.x0 + 1) * sc, h = (c.y1 - c.y0 + 1) * sc, cx = (c.x0 + c.x1 + 1) / 2 * sc, cy = (c.y0 + c.y1 + 1) / 2 * sc;
-      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25) return;
+      if (h < cardH * 0.15 || h > cardH * 0.55 || Math.abs(w - h) > Math.max(w, h) * 0.25 || c.y1 - c.y0 + 1 < 7 || corners(c, j3 + 1, cc3.lab)) return;
       if (cx < f.left - fh * 0.05 || cx > f.right + fh * 0.05 || cy < f.top - fh * 0.05 || cy > f.bottom + fh * 0.2) return;
       if (avoid.some(b => cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3])) return;
       const fill = c.n * sc * sc / (w * h);
@@ -2695,7 +2758,7 @@ function mountScreenReader(host, api) {
     const a = preset(); if (!a || a.kind === 'pm' || !a.back || !a.seats || !a.seats.length || !video.videoWidth) return false;
     const vw = video.videoWidth, vh = video.videoHeight, W2 = 640, H2 = Math.max(1, Math.round(vh * W2 / vw)), sc2 = vw / W2;
     fcan.width = W2; fcan.height = H2; fctx.drawImage(video, 0, 0, W2, H2);
-    const d = fctx.getImageData(0, 0, W2, H2).data, m = new Uint8Array(W2 * H2), col = a.back, felt = a.felt;
+    const d = blurRGBA(fctx.getImageData(0, 0, W2, H2).data, W2, H2, 1), m = new Uint8Array(W2 * H2), col = a.back, felt = a.felt;
     const tol = felt ? Math.min(70, Math.hypot(col[0] - felt[0], col[1] - felt[1], col[2] - felt[2]) * 0.5) : 70;
     for (let i = 0; i < W2 * H2; i++) m[i] = Math.hypot(d[i * 4] - col[0], d[i * 4 + 1] - col[1], d[i * 4 + 2] - col[2]) < tol ? 1 : 0;
     const toPx = z => [L.cx + z[0] * L.k, L.top + z[1] * L.k, z[2] * L.k, z[3] * L.k];
@@ -2717,7 +2780,8 @@ function mountScreenReader(host, api) {
       if (g) { g.x0 = Math.min(g.x0, c.x0); g.x1 = Math.max(g.x1, c.x1); g.y0 = Math.min(g.y0, c.y0); g.y1 = Math.max(g.y1, c.y1); }
       else groups.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1 });
     });
-    const fresh = groups.filter(g => Math.abs((g.x1 - g.x0) - sw) < sw * 0.35 && Math.abs((g.y1 - g.y0) - sh) < sh * 0.3);
+    const near = g => seatsPx.some(z => Math.abs(z[0] + z[2] / 2 - (g.x0 + g.x1) / 2) < sw * 1.2 && Math.abs(z[1] + z[3] / 2 - (g.y0 + g.y1) / 2) < sh * 0.6);
+    const fresh = groups.filter(g => (g.x1 - g.x0) > sw * 0.65 && (g.x1 - g.x0) < sw * 2.2 && (g.y1 - g.y0) > sh * 0.7 && (g.y1 - g.y0) < sh * 1.5 && !near(g));
     if (!fresh.length) { seatSeen = null; return false; }
     const g = fresh[0], key = [g.x0, g.y0, g.x1, g.y1].map(v => Math.round(v / (sh * 0.25))).join(',');
     if (seatSeen !== key) { seatSeen = key; return false; }
@@ -2751,7 +2815,9 @@ function mountScreenReader(host, api) {
       const edges = ff => [ff.left <= vw * 0.01, ff.top <= vh * 0.01, ff.right >= vw * 0.99, ff.bottom >= vh * 0.99].filter(Boolean).length;
       // cartes posées sur une zone candidate : une tache plus large que haute compte pour deux (tes cartes serrées l'une sur l'autre)
       const cardsOn = ff => whiteCards(ff, Infinity).filter(c => c.ar >= 0.5 && c.ar <= 1.8).reduce((a, c) => a + (c.ar < 1.15 ? 2 : 1), 0);
-      if (bins[bi] && (!f || edges(f) >= 3)) {
+      const area = ff => (ff.right - ff.left) * (ff.bottom - ff.top);
+      if (bins[bi] && (!f || edges(f) >= 2)) {
+        const two = f && edges(f) === 2;
         const all = new Array(36).fill(0), asum = new Array(36).fill(0), argb = Array.from({ length: 36 }, () => [0, 0, 0]);
         for (let i = 0; i < W * H; i++) { const q = hsv(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); if (q[1] >= 0.25 && q[2] >= 0.15) { const k = Math.floor(q[0] / 10) % 36; all[k]++; asum[k] += q[0]; argb[k][0] += d[i * 4]; argb[k][1] += d[i * 4 + 1]; argb[k][2] += d[i * 4 + 2]; } }
         const order = all.map((v, i) => [v, i]).filter(a => a[0] > W * H * 0.02).sort((a, b) => b[0] - a[0]).map(a => a[1]);
@@ -2761,6 +2827,7 @@ function mountScreenReader(host, api) {
           tried.push(i);
           const h2 = asum[i] / all[i], f2 = findFelt(h2);
           if (!f2 || edges(f2) >= 3 || cardsOn(f2) < 2) continue;
+          if (two && (edges(f2) > 0 || area(f2) > area(f) * 0.7)) continue;
           bi = i; hue = h2; f = f2; bins[i] = all[i]; rgb[i] = argb[i];
           break;
         }
@@ -2803,7 +2870,7 @@ function mountScreenReader(host, api) {
       // 3) dos de cartes des adversaires : formes colorées de la taille d'une carte, ni tapis ni blanches
       const W2 = 800, H2 = Math.max(1, Math.round(vh * W2 / vw)), sc2 = vw / W2;
       fcan.width = W2; fcan.height = H2; fctx.drawImage(video, 0, 0, W2, H2);
-      d = fctx.getImageData(0, 0, W2, H2).data;
+      d = blurRGBA(fctx.getImageData(0, 0, W2, H2).data, W2, H2, 1);
       const m = new Uint8Array(W2 * H2);
       // (une forme à peu près carrée qui ne remplit pas son cadre est un jeton rond, comme le bouton du donneur, pas un dos
       // de carte : un dos seul est plus haut que large, deux dos l'un sur l'autre remplissent leur cadre)
@@ -2819,7 +2886,7 @@ function mountScreenReader(host, api) {
       };
       const notDisc = cc => cc.filter((c, j) => !discLike(c, j + 1, cc.lab));
       const backsOf = () => notDisc(components(m, W2, H2, d)).map(c => ({ x0: c.x0 * sc2, y0: c.y0 * sc2, x1: (c.x1 + 1) * sc2, y1: (c.y1 + 1) * sc2, n: c.n * sc2 * sc2, col: [c.r / c.n, c.g / c.n, c.b / c.n] }))
-        .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2; return h > cardH * 0.2 && (h > cardH * 0.35 || c.n / (w * h) > 0.85) && h < cardH * 1.3 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > f.left && cx < f.right && cy > f.top && cy < f.bottom && !(cx > heroBox[0] && cx < heroBox[2] && cy > heroBox[1] && cy < heroBox[3]) && !inBoard({ cx, cy })
+        .filter(c => { const w = c.x1 - c.x0, h = c.y1 - c.y0, cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2; return h > cardH * 0.2 && (h > cardH * 0.35 || c.n / (w * h) > 0.85) && h < cardH * 1.3 && h / w > 0.5 && h / w < 1.9 && c.n / (w * h) > 0.45 && cx > f.left - (f.right - f.left) * 0.03 && cx < f.right + (f.right - f.left) * 0.03 && cy > f.top - fh * 0.12 && cy < f.bottom + fh * 0.12 && !(cx > heroBox[0] && cx < heroBox[2] && cy > heroBox[1] && cy < heroBox[3]) && !inBoard({ cx, cy })
           // petits dos : jamais collés à tes cartes (un pavé de la couleur des dos à côté de ton tapis n'est pas un adversaire)
           && !(h <= cardH * 0.35 && cx > heroBox[0] - cardH && cx < heroBox[2] + cardH && cy > heroBox[1] - cardH && cy < heroBox[3] + cardH); })
         .map(c => Object.assign(c, { small: c.y1 - c.y0 <= cardH * 0.35 }))
@@ -2841,6 +2908,12 @@ function mountScreenReader(host, api) {
       // des dos de cartes bien plus petits que les tiens (tes cartes agrandies) : seulement par deux, côte à côte ou
       // l'un sur l'autre (pas un jeton isolé de la même taille)
       for (let i = seats.length - 1; i >= 0; i--) { const sg = seats[i]; if (sg.small && sg.cols.length < 2 && (sg.x1 - sg.x0) / (sg.y1 - sg.y0) < 0.9) seats.splice(i, 1); }
+      {
+        const mc = sg => [0, 1, 2].map(j => sg.cols.reduce((a, c) => a + c[j], 0) / sg.cols.length);
+        const cm = seats.map(mc), dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        const cnt = cm.map(a => cm.filter(b => dist(a, b) < 60).length), bi = cnt.indexOf(Math.max.apply(null, cnt.concat([0])));
+        if (bi >= 0 && cnt[bi] >= 2 && cnt[bi] > seats.length / 2) for (let i = seats.length - 1; i >= 0; i--) if (dist(cm[i], cm[bi]) > 50) seats.splice(i, 1);
+      }
       const allCols = seats.reduce((a, sg) => a.concat(sg.cols), []);
       const back = allCols.length ? [0, 1, 2].map(j => allCols.reduce((a, c) => a + c[j], 0) / allCols.length) : null;
       // 4) textes : deux lectures (image normale, puis texte blanc seul) avec la position de chaque mot
@@ -2874,51 +2947,167 @@ function mountScreenReader(host, api) {
       }
       for (let k = 0; k < wm.length; k++) im.data[k * 4] = im.data[k * 4 + 1] = im.data[k * 4 + 2] = wm[k] === 2 ? 0 : 255;
       ox2.putImageData(im, 0, 0);
-      while (ocrBusy) await new Promise(r => setTimeout(r, 100));
-      ocrBusy = true;
-      let words = [];
-      try {
-        const w = await ocrWorker();
-        await w.setParameters({ tessedit_pageseg_mode: '11' });
-        for (const cv of [oc, oc2]) {
-          const res = await w.recognize(cv, {}, { blocks: true, text: true });
-          let ws = res.data.words || [];
-          if (!ws.length) (res.data.blocks || []).forEach(bk => (bk.paragraphs || []).forEach(pa => (pa.lines || []).forEach(li => (li.words || []).forEach(x => ws.push(x)))));
-          ws.forEach(x => {
-            const t = ocrText(x.text).replace(/^[^\wÀ-ÿ\d]+|[^\wÀ-ÿ\d]+$/g, '');
-            if (!t || x.confidence < 40) return;
-            const b = { t, x0: RX0 + x.bbox.x0 / rs, y0: RY0 + x.bbox.y0 / rs, x1: RX0 + x.bbox.x1 / rs, y1: RY0 + x.bbox.y1 / rs };
-            if (!words.some(o => Math.abs(o.x0 - b.x0) < 6 && Math.abs(o.y0 - b.y0) < 6)) words.push(b);
-          });
+      // texte sombre sur un tapis clair (« Pot », « Total : 120 » en bleu nuit sur le vert) : un trait foncé entouré de tapis
+      let oc3 = null;
+      const feltL = feltCol[0] * 0.3 + feltCol[1] * 0.59 + feltCol[2] * 0.11, fq = hsv(feltCol[0], feltCol[1], feltCol[2]);
+      if (feltL > 70) {
+        const im3 = ox.getImageData(0, 0, cw, ch), dd = im3.data, CW1 = cw + 1, fm = new Uint32Array(CW1 * (ch + 1)), dk = new Uint8Array(cw * ch);
+        for (let y = 0; y < ch; y++) {
+          let row = 0;
+          for (let x = 0; x < cw; x++) {
+            const i = (y * cw + x) * 4, r = dd[i], g = dd[i + 1], b = dd[i + 2];
+            let isF;
+            if (fq[1] >= 0.3) { const q = hsv(r, g, b), dh = Math.abs(q[0] - fq[0]); isF = Math.min(dh, 360 - dh) < 25 && q[1] > 0.25 && q[2] > 0.2; }
+            else isF = Math.abs(r - feltCol[0]) + Math.abs(g - feltCol[1]) + Math.abs(b - feltCol[2]) < 70;
+            row += isF ? 1 : 0;
+            fm[(y + 1) * CW1 + x + 1] = fm[y * CW1 + x + 1] + row;
+            dk[y * cw + x] = r * 0.3 + g * 0.59 + b * 0.11 < feltL * 0.45 ? 1 : 0;
+          }
         }
-        await w.setParameters({ tessedit_pageseg_mode: '7' });
-      } catch (e) { words = null; } finally { ocrBusy = false; }
+        const R3 = Math.max(4, Math.round(fh * rs * 0.05));
+        for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+          const k = y * cw + x;
+          let ink = false;
+          if (dk[k]) {
+            const xa = Math.max(0, x - R3), xb = Math.min(cw, x + R3 + 1), ya = Math.max(0, y - R3), yb = Math.min(ch, y + R3 + 1);
+            ink = fm[yb * CW1 + xb] - fm[ya * CW1 + xb] - fm[yb * CW1 + xa] + fm[ya * CW1 + xa] > (xb - xa) * (yb - ya) * 0.4;
+          }
+          dd[k * 4] = dd[k * 4 + 1] = dd[k * 4 + 2] = ink ? 0 : 255; dd[k * 4 + 3] = 255;
+        }
+        oc3 = mk(cw, ch); oc3.getContext('2d').putImageData(im3, 0, 0);
+      }
+      // lecture des mots d'images (chacune : [image, haut de la zone en points de la capture, agrandissement])
+      const ocrWords = async (list, out) => {
+        while (ocrBusy) await new Promise(r => setTimeout(r, 100));
+        ocrBusy = true;
+        try {
+          const w = await ocrWorker();
+          await w.setParameters({ tessedit_pageseg_mode: '11' });
+          for (const [cv, oy, sc0] of list) {
+            const sc = sc0 || rs;
+            const res = await w.recognize(cv, {}, { blocks: true, text: true });
+            let ws = res.data.words || [];
+            if (!ws.length) (res.data.blocks || []).forEach(bk => (bk.paragraphs || []).forEach(pa => (pa.lines || []).forEach(li => (li.words || []).forEach(x => ws.push(x)))));
+            ws.forEach(x => {
+              const t = ocrText(x.text).replace(/^[^\wÀ-ÿ\d]+|[^\wÀ-ÿ\d]+$/g, '');
+              if (!t || x.confidence < 40) return;
+              const b = { t, conf: x.confidence, x0: RX0 + x.bbox.x0 / sc, y0: oy + x.bbox.y0 / sc, x1: RX0 + x.bbox.x1 / sc, y1: oy + x.bbox.y1 / sc };
+              // au même endroit qu'un mot d'une autre lecture : on garde la lecture la plus sûre
+              const k = out.findIndex(o => Math.abs(o.x0 - b.x0) < 6 && Math.abs(o.y0 - b.y0) < 6);
+              if (k < 0) out.push(b); else if (b.conf > out[k].conf) out[k] = b;
+            });
+          }
+          await w.setParameters({ tessedit_pageseg_mode: '7' });
+          return true;
+        } catch (e) { return false; } finally { ocrBusy = false; }
+      };
+      let words = [];
+      if (!(await ocrWords([[oc, RY0], [oc2, RY0], [oc3, RY0]].filter(e => e[0]), words))) words = null;
       if (words === null) throw new Error('La lecture des textes a besoin d\'Internet (moteur Tesseract). Réessaie dans un moment.');
       // regroupe les mots en lignes, et fusionne les nombres coupés (« 1 500 »)
-      words.forEach(x => { x.h = x.y1 - x.y0; x.cy = (x.y0 + x.y1) / 2; });
-      words.sort((a, b) => a.cy - b.cy || a.x0 - b.x0);
-      const lines = [];
-      words.forEach(x => { const l = lines.find(li => Math.abs(li.cy - x.cy) < Math.max(li.h, x.h) * 0.5); if (l) { l.w.push(x); l.h = Math.max(l.h, x.h); } else lines.push({ cy: x.cy, h: x.h, w: [x] }); });
       const isNum = t => /\d/.test(t) && /^[\d.,]+[kKmM]?$/.test(t);
-      const toks = [];
-      lines.forEach(l => {
-        l.w.sort((a, b) => a.x0 - b.x0);
-        const merged = [];
-        l.w.forEach(x => { const prev = merged[merged.length - 1]; if (prev && isNum(prev.t) && isNum(x.t) && x.x0 - prev.x1 < l.h * 0.9) { prev.t += ' ' + x.t; prev.x1 = x.x1; prev.y0 = Math.min(prev.y0, x.y0); prev.y1 = Math.max(prev.y1, x.y1); } else merged.push(Object.assign({}, x)); });
-        l.toks = merged; merged.forEach(x => { x.line = l; x.h = x.y1 - x.y0; toks.push(x); });
-      });
+      const group = ws => {
+        ws.forEach(x => { x.h = x.y1 - x.y0; x.cy = (x.y0 + x.y1) / 2; });
+        ws.sort((a, b) => a.cy - b.cy || a.x0 - b.x0);
+        const lines = [], tk = [];
+        ws.forEach(x => { const l = lines.find(li => Math.abs(li.cy - x.cy) < Math.max(li.h, x.h) * 0.5); if (l) { l.w.push(x); l.h = Math.max(l.h, x.h); } else lines.push({ cy: x.cy, h: x.h, w: [x] }); });
+        lines.forEach(l => {
+          l.w.sort((a, b) => a.x0 - b.x0);
+          const merged = [];
+          l.w.forEach(x => { const prev = merged[merged.length - 1]; if (prev && isNum(prev.t) && isNum(x.t) && x.x0 - prev.x1 < l.h * 0.9) { prev.t += ' ' + x.t; prev.x1 = x.x1; prev.y0 = Math.min(prev.y0, x.y0); prev.y1 = Math.max(prev.y1, x.y1); } else merged.push(Object.assign({}, x)); });
+          l.toks = merged; merged.forEach(x => { x.line = l; x.h = x.y1 - x.y0; tk.push(x); });
+        });
+        return tk;
+      };
+      const toks = group(words);
       const numTok = x => isNum(x.t.replace(/\s/g, ''));
-      const zoneAround = (a, b, padL, padR) => { const h = Math.max(a.h, b.h); return [Math.min(a.x0, b.x0) - h * padL, Math.min(a.y0, b.y0) - h * 0.35, Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) + h * (padL + padR), Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0) + h * 0.7]; };
+      // (room : place laissée à droite du début du montant, en hauteurs de texte, pour un montant qui grandit)
+      const zoneAround = (a, b, padL, padR, room) => { const h = Math.max(a.h, b.h), x0 = Math.min(a.x0, b.x0) - h * padL, x1 = Math.max(Math.max(a.x1, b.x1) + h * padR, room ? b.x0 + h * room : 0); return [x0, Math.min(a.y0, b.y0) - h * 0.35, x1 - x0, Math.max(a.y1, b.y1) - Math.min(a.y0, b.y0) + h * 0.7]; };
       const amt = {}, found = [];
-      const potW = toks.find(x => /^(pot|bote|piatto)$/i.test(x.t));
+      // une ligne du journal de la partie (« Player 2 posts small blind ($10) ») : un verbe d'action après le nom du joueur
+      const logRe = /^(posts?|calls?|bets?|raises?|folds?|checks?|wins?|shows?|mucks?|collects?|collected|paie|pose|suit|relance|couche|passe|gagne|montre|setzt|zahlt|erh[oö]ht|paga|apuesta|sube|iguala|gana)$/i;
+      // (« small blind » / « big blind » au singulier : une ligne du journal, même mal découpée ; l'en-tête dit « Blinds 10/20 »)
+      const logLine = x => x.line.toks.some((o, i) => i > 0 && logRe.test(o.t)) || (/^blind$/i.test(x.t) && x.line.toks.some(o => /^(small|big|petite|grosse)$/i.test(o.t)));
+      const potW = toks.find(x => /^(pot|bote|piatto)$/i.test(x.t) && !logLine(x));
+      // libellé à gauche d'un montant, sur la même ligne (« Total : 120 »)
+      const labelOf = n => n.line.toks.filter(x => x !== n && x.x0 < n.x0 - n.h * 0.5 && x.x1 <= n.x1 + 2 && n.x0 - x.x1 < n.h * 3 && !numTok(x)).sort((a, b) => Math.abs(a.cy - n.cy) - Math.abs(b.cy - n.cy) || b.x1 - a.x1)[0];
       if (potW) {
-        const n = potW.line.toks.find(x => numTok(x) && x.x0 > potW.x0 && x.x0 - potW.x1 < potW.h * 8) || toks.find(x => numTok(x) && x.y0 > potW.y0 && x.y0 - potW.y1 < potW.h * 2.5 && x.x1 > potW.x0 - potW.h * 3 && x.x0 < potW.x1 + potW.h * 3);
-        if (n) { amt.pot = U.apply(null, zoneAround(potW, n, 0.3, 3)); found.push('pot'); }
+        // (vraiment à sa hauteur : un « Pot » en gros caractères peut être regroupé avec la ligne du dessous)
+        const right = potW.line.toks.find(x => numTok(x) && x.x0 > potW.x0 && x.x0 - potW.x1 < potW.h * 8 && x.cy > potW.y0 && x.cy < potW.y1);
+        const n = right || toks.find(x => numTok(x) && x.y0 > potW.y0 && x.y0 - potW.y1 < potW.h * 2.5 && x.x1 > potW.x0 - potW.h * 3 && x.x0 < potW.x1 + potW.h * 3);
+        if (n && right) { amt.pot = U.apply(null, zoneAround(potW, n, 0.3, 3, 7.5)); found.push('pot'); }
+        else if (n) {
+          // montant sous le libellé « Pot » : la zone ne prend que sa ligne (son propre libellé compris, s'il en a un)
+          const lab = labelOf(n);
+          amt.pot = U.apply(null, zoneAround(lab || n, n, lab ? 0.3 : 1.5, 3, 7.5)); found.push('pot');
+          // « Total : 120 » puis « Mises : 60 » : les mises du tour en cours s'ajoutent au pot
+          const nb = toks.find(x => numTok(x) && x !== n && x.y0 > n.y0 + n.h * 0.5 && x.y0 - n.y1 < n.h * 1.6 && Math.abs(x.x1 - n.x1) < n.h * 5);
+          const lb = nb && labelOf(nb);
+          if (lab && lb && /^total/i.test(lab.t) && /^(bets?|mises?|eins[aä]tze|apuestas?|puntate)$/i.test(lb.t)) amt.potb = U.apply(null, zoneAround(lb, nb, 0.3, 3, 7.5));
+        }
       }
-      const callW = toks.find(x => /^(suivre|payer|call|caller|suivi|igualar|pagar|chiama|mitgehen)/i.test(x.t));
+      if (!amt.pot) {
+        const betRe = /^(bets?|mises?|eins[aä]tze|apuestas?|puntate)$/i;
+        toks.filter(x => /^total$/i.test(x.t)).some(tw => {
+          const n = tw.line.toks.find(x => numTok(x) && x.x0 > tw.x0 && x.x0 - tw.x1 < tw.h * 6);
+          if (!n) return false;
+          const nb = toks.find(x => numTok(x) && x !== n && x.y0 > n.y0 + n.h * 0.5 && x.y0 - n.y1 < n.h * 1.6 && Math.abs(x.x1 - n.x1) < n.h * 5);
+          const lb = nb && labelOf(nb);
+          if (!lb || !betRe.test(lb.t)) return false;
+          amt.pot = U.apply(null, zoneAround(tw, n, 0.3, 3, 7.5)); amt.potb = U.apply(null, zoneAround(lb, nb, 0.3, 3, 7.5)); found.push('pot');
+          return true;
+        });
+      }
+      // « Call » est parfois lu « Cail » ou « Ca11 »
+      // (pas « calls » ni « called » d'un journal de la partie) ; les étiquettes « Call » posées sur les cartes des
+      // adversaires ne comptent pas, et le bouton est celui qui a un montant, le plus bas sur l'écran
+      const callRe = /^(suivre|payer|c[a@][l1iI|]{2}|caller|suivi|igualar|pagar|chiama|mitgehen)[\d$€£.,:]*$/i, chkRe = /^(check|parole|checker)$/i;
+      // (une étiquette posée en travers des dos de cartes les coupe : la place repérée n'en a parfois qu'un morceau)
+      const onSeat = x => seats.some(sg => { const cx = (x.x0 + x.x1) / 2, sw = sg.x1 - sg.x0, sh = sg.y1 - sg.y0; return cx > sg.x0 - sw * 0.1 && cx < sg.x1 + sw * 0.1 && x.cy > sg.y0 - sh * 0.6 && x.cy < sg.y1 + sh * 0.3; });
+      let toksX = toks;
+      const callAmt = c => c.line.toks.find(x => numTok(x) && x.x0 > c.x0 && x.x0 - c.x1 < c.h * 4) || toksX.find(x => numTok(x) && x.y0 > c.y0 + c.h * 0.5 && x.y0 - c.y1 < c.h * 1.6 && x.x1 > c.x0 - c.h * 2 && x.x0 < c.x1 + c.h * 2);
+      // « Call » mal lu « Can » sur un petit bouton : seulement avec son montant collé
+      const callLoose = x => /^c[a@][nd1il|]{1,2}$/i.test(x.t) && !!callAmt(x);
+      // (le journal raconte les coups à la troisième personne : « Player 3 calls $20 », « Joueur 2 suit »)
+      const segOf = x => { const T = x.line.toks.slice().sort((a, b) => a.x0 - b.x0); let i = T.indexOf(x), j = i; while (i > 0 && T[i].x0 - T[i - 1].x1 < x.h * 2.5) i--; while (j < T.length - 1 && T[j + 1].x0 - T[j].x1 < x.h * 2.5) j++; return T.slice(i, j + 1); };
+      const tellsMove = (sg, x) => sg.some((o, i) => o !== x && (/^(posts|calls|bets|raises|folds|checks|wins|shows|mucks|collects|collected|suit|paie)$/i.test(o.t) || (i > 0 && logRe.test(o.t))));
+      const inLog = x => {
+        const sg = segOf(x);
+        if (tellsMove(sg, x)) return true;
+        const L0 = sg[0];
+        return toksX.filter(o => o.line !== x.line && Math.abs(o.x0 - L0.x0) < x.h && Math.abs(o.cy - x.cy) < x.h * 8 && segOf(o)[0] === o && tellsMove(segOf(o), null)).length >= 2;
+      };
+      const pickCall = () => { const cc = toksX.filter(x => (callRe.test(x.t) || callLoose(x)) && !onSeat(x) && !inLog(x)).map(x => ({ x, n: !!callAmt(x) })).sort((a, b) => (b.n - a.n) || (b.x.cy - a.x.cy)); return cc.length ? cc[0].x : null; };
+      const pickChk = () => toksX.filter(x => chkRe.test(x.t) && !onSeat(x)).sort((a, b) => b.cy - a.cy)[0];
+      let callW = pickCall();
+      const weak = c => !c || !callAmt(c);
+      if (weak(callW) && !pickChk()) {
+        // boutons d'action introuvables : le bas de la table et le dessous de la table ovale sont relus, avec aussi le
+        // texte blanc un peu teinté (boutons en dégradé), en plus grand (petits boutons d'une grande fenêtre)
+        const BY0 = Math.max(RY0, f.top + fh * 0.4), BY1 = Math.min(vh, f.bottom + fh * 1.1);
+        if (BY1 - BY0 > fh * 0.1) {
+          const bs = Math.max(rs, Math.min(3, 4000 / (RX1 - RX0))), bw = Math.round((RX1 - RX0) * bs), bh = Math.round((BY1 - BY0) * bs), ob = mk(bw, bh), obx = ob.getContext('2d', { willReadFrequently: true });
+          obx.drawImage(video, RX0, BY0, RX1 - RX0, BY1 - BY0, 0, 0, bw, bh);
+          const ib = obx.getImageData(0, 0, bw, bh), ob2 = mk(bw, bh);
+          let nw = 0;
+          for (let i = 0; i < ib.data.length; i += 4) { const r = ib.data[i], g = ib.data[i + 1], b = ib.data[i + 2], mn = Math.min(r, g, b), on = mn > 170 && Math.max(r, g, b) - mn < 80; nw += on ? 1 : 0; ib.data[i] = ib.data[i + 1] = ib.data[i + 2] = on ? 0 : 255; }
+          ob2.getContext('2d').putImageData(ib, 0, 0);
+          const more = [];
+          if (await ocrWords([[ob, BY0, bs]].concat(nw < bw * bh * 0.3 ? [[ob2, BY0, bs]] : []), more)) { toksX = toks.concat(group(more)); callW = pickCall(); }
+        }
+      }
+      // un « Call » sans montant à côté (l'étiquette du dernier coup d'un adversaire) ne vaut pas le bouton « Check »
+      if (weak(callW) && pickChk()) callW = null;
       if (callW) {
         const n = callW.line.toks.find(x => numTok(x) && x.x0 > callW.x0 && x.x0 - callW.x1 < callW.h * 4);
-        amt.call = U.apply(null, zoneAround(callW, n || callW, 1, 4)); found.push('mise à payer');
+        // montant écrit sous « Call » (bouton sur deux lignes) : la zone prend les deux lignes
+        const nb = !n && toksX.find(x => numTok(x) && x.y0 > callW.y0 + callW.h * 0.5 && x.y0 - callW.y1 < callW.h * 1.6 && x.x1 > callW.x0 - callW.h * 2 && x.x0 < callW.x1 + callW.h * 2);
+        amt.call = U.apply(null, zoneAround(callW, n || nb || callW, 1, 4)); found.push('mise à payer');
+      } else {
+        // rien à payer pour l'instant : le bouton « Check » (« Parole ») tient la place ; la zone couvre aussi la ligne
+        // du dessous, où s'affiche le montant quand il faut payer
+        const chk = pickChk();
+        if (chk) { amt.call = U(chk.x0 - chk.h * 1.5, chk.y0 - chk.h * 1.1, chk.x1 - chk.x0 + chk.h * 4.5, chk.h * 3.2); found.push('mise à payer'); }
       }
       let head = null;
       // « Blindes 10/20 » (le B est parfois perdu : « LINDES »), sinon un « 10/20 » qui ne suit pas « Joueurs » ou « Players »
@@ -2926,7 +3115,7 @@ function mountScreenReader(host, api) {
       // en tout petit, la barre disparaît (« 10 20 ») : deux nombres dans un rapport de blindes, hors du tapis
       const outFelt = x => x.y1 < f.top || x.y0 > f.bottom || x.x1 < f.left || x.x0 > f.right;
       const pairBlind = x => { const m = /^(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)$/.exec(x.t); if (!m) return false; const a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.')); return a > 0 && b / a >= 1.5 && b / a <= 3; };
-      const blindW = toks.find(x => /^[b8]?l[i1l]nd(e?s)?$/i.test(x.t) || /^blind/i.test(x.t) || /^(stakes?|ciegas|cegas)$/i.test(x.t)) || toks.find(x => /\d\s*\/\s*[$€£]?\s*\d/.test(x.t) && !afterPlayers(x)) || toks.find(x => pairBlind(x) && outFelt(x) && !afterPlayers(x));
+      const blindW = toks.find(x => (/^[b8]?l[i1l]nd(e?s)?$/i.test(x.t) || /^blind/i.test(x.t) || /^(stakes?|ciegas|cegas)$/i.test(x.t)) && !logLine(x)) || toks.find(x => /\d\s*\/\s*[$€£]?\s*\d/.test(x.t) && !afterPlayers(x) && !logLine(x)) || toks.find(x => pairBlind(x) && outFelt(x) && !afterPlayers(x) && !logLine(x));
       if (blindW) {
         const lt = blindW.line.toks;
         let li = lt.indexOf(blindW);
@@ -2940,11 +3129,42 @@ function mountScreenReader(host, api) {
       // pour placer la zone, que la lecture en continu (montant recadré seul) lit correctement
       const numLike = x => numTok(x) || (/^[\dBOSlI][\dBOSlI.,\s]*$/.test(x.t) && (x.t.match(/\d/g) || []).length >= 2);
       const amtLike = x => parseAmount(x.t.replace(/B/g, '8').replace(/[Oo]/g, '0').replace(/S/g, '5').replace(/[lI]/g, '1')) || 0;
-      const stackT = !hero ? null : toks.filter(x => numLike(x) && near(x) && used.indexOf(x.line) < 0).sort((a, b) => amtLike(b) - amtLike(a))[0];
+      const below = x => x.x1 > heroBox[0] && x.x0 < heroBox[2] && x.cy > heroBox[3] - (heroBox[3] - heroBox[1]) * 0.2;
+      let toksS = toks;
+      if (hero && !toks.some(x => numLike(x) && near(x) && below(x) && used.indexOf(x.line) < 0)) {
+        // rien de lu juste sous tes cartes : cette bande est relue seule (un tapis en couleur sur un fond chargé)
+        const SY0 = heroBox[3], SY1 = Math.min(vh, heroBox[3] + cardH * 0.7);
+        if (SY1 - SY0 > 4) {
+          const sh = Math.max(8, Math.round((SY1 - SY0) * rs)), os = mk(cw, sh), osx = os.getContext('2d', { willReadFrequently: true });
+          osx.drawImage(video, RX0, SY0, RX1 - RX0, SY1 - SY0, 0, 0, cw, sh);
+          const is = osx.getImageData(0, 0, cw, sh), os2 = mk(cw, sh);
+          for (let i = 0; i < is.data.length; i += 4) { const l = is.data[i] * 0.3 + is.data[i + 1] * 0.59 + is.data[i + 2] * 0.11; is.data[i] = is.data[i + 1] = is.data[i + 2] = l > 150 ? 0 : 255; }
+          os2.getContext('2d').putImageData(is, 0, 0);
+          const more = [];
+          if (await ocrWords([[os, SY0], [os2, SY0]], more)) toksS = toks.concat(group(more));
+        }
+      }
+      const stackT = !hero ? null : toksS.filter(x => numLike(x) && near(x) && used.indexOf(x.line) < 0).sort((a, b) => (below(b) - below(a)) || (amtLike(b) - amtLike(a)))[0];
       if (stackT) {
+        // le mot lu s'arrête parfois avant la fin du nombre : on suit les colonnes contrastées à sa droite
+        {
+          const h = stackT.h, X0 = Math.round(stackT.x1), GW = Math.min(vw, Math.round(stackT.x1 + h * 4)) - X0, Y0 = Math.round(stackT.y0), GH = Math.max(1, Math.round(stackT.y1 - stackT.y0));
+          if (GW > 2) {
+            fcan.width = GW; fcan.height = GH; fctx.drawImage(video, X0, Y0, GW, GH, 0, 0, GW, GH);
+            const dd = fctx.getImageData(0, 0, GW, GH).data;
+            let last = -1, gap = 0;
+            for (let x = 0; x < GW; x++) {
+              let lo = 255, hi = 0;
+              for (let y = 0; y < GH; y++) { const i = (y * GW + x) * 4, l = dd[i] * 0.3 + dd[i + 1] * 0.59 + dd[i + 2] * 0.11; if (l < lo) lo = l; if (l > hi) hi = l; }
+              if (hi - lo > 60) { last = x; gap = 0; } else if (++gap > h * 0.8) break;
+            }
+            if (last >= 0) stackT.x1 = X0 + last + 1;
+          }
+        }
         const z = zoneAround(stackT, stackT, 1.5, 1.5);
         if (stackT.x0 >= heroBox[2] && z[0] < heroBox[2] + 2) { z[2] -= heroBox[2] + 2 - z[0]; z[0] = heroBox[2] + 2; }
         if (stackT.x1 <= heroBox[0] && z[0] + z[2] > heroBox[0] - 2) z[2] = heroBox[0] - 2 - z[0];
+        if (stackT.y0 >= heroBox[3] - 1 && z[1] < heroBox[3] + 1) { z[3] -= heroBox[3] + 1 - z[1]; z[1] = heroBox[3] + 1; }
         amt.stack = U.apply(null, z); found.push('ton tapis');
       }
       // 5) bouton du donneur : un « D » seul sur le tapis
@@ -2972,7 +3192,8 @@ function mountScreenReader(host, api) {
       if (!dW) for (const x of toks) {
         if (!inFelt(x)) continue;
         const sq = Math.abs((x.x1 - x.x0) - x.h) < x.h * 0.45;
-        if (!((/^D$/i.test(x.t) && sqD(x)) || /^(DEALER|BTN|BU)$/i.test(x.t) || (/^[0OoQ©@]$/.test(x.t) && sq && !numNear(x)))) continue;
+        const amtLab = x.line.toks.some(o => o !== x && o.x0 < x.x0 && x.x0 - o.x1 < x.h * 1.5 && /^(total|pot|bets?|mises?|stack|tapis|cave|bank|ante)\W*$/i.test(o.t));
+        if (!((/^D$/i.test(x.t) && sqD(x)) || /^(DEALER|BTN|BU)$/i.test(x.t) || (/^[0OoQ©@]$/.test(x.t) && sq && !numNear(x) && !amtLab))) continue;
         const dsc = discOn(x); if (dsc) { dW = x; dD = dsc; break; }
       }
       if (dW) { btn = markOf(dW, dD); if (btn) found.push('bouton du donneur'); }
@@ -3183,11 +3404,30 @@ function mountScreenReader(host, api) {
     }
     let dark = 0; for (let t = 0; t <= thr; t++) dark += hist[t];
     const textDark = dark < n - dark;
+    const inkA = new Uint8Array(N);
+    for (let yy = 12; yy < 12 + H; yy++) for (let xx = 12; xx < 12 + W; xx++) { const i = yy * c.width + xx; inkA[i] = (textDark ? g[i] <= thr : g[i] > thr) ? 1 : 0; }
+    {
+      // morceaux d'encre : ceux qui touchent le bord gauche ou droit et sont bien plus hauts que les chiffres sont effacés
+      const lab = new Int32Array(N), cs = [], st = [];
+      for (let i0 = 0; i0 < N; i0++) {
+        if (!inkA[i0] || lab[i0]) continue;
+        const cc = { y0: 1e9, y1: -1, edge: false, px: [] }; lab[i0] = cs.length + 1; st.push(i0);
+        while (st.length) {
+          const i = st.pop(), yy = (i / c.width) | 0, xx = i % c.width;
+          cc.px.push(i); if (yy < cc.y0) cc.y0 = yy; if (yy > cc.y1) cc.y1 = yy; if (xx === 12 || xx === 11 + W) cc.edge = true;
+          for (const j of [i - 1, i + 1, i - c.width, i + c.width]) if (j >= 0 && j < N && inkA[j] && !lab[j]) { lab[j] = cs.length + 1; st.push(j); }
+        }
+        cs.push(cc);
+      }
+      const hs = cs.filter(cc => !cc.edge && cc.y1 - cc.y0 + 1 >= H * 0.25).map(cc => cc.y1 - cc.y0 + 1).sort((a, b) => a - b);
+      if (hs.length) {
+        const mh = hs[hs.length >> 1];
+        cs.forEach(cc => { const hh = cc.y1 - cc.y0 + 1; if (cc.edge && (hh > mh * 1.3 || hh >= H * 0.95)) cc.px.forEach(i => { inkA[i] = 0; }); });
+      }
+    }
     let sig = 0;
     for (let i = 0; i < N; i++) {
-      const yy = (i / c.width) | 0, xx = i % c.width;
-      const inside = yy >= 12 && yy < 12 + H && xx >= 12 && xx < 12 + W;
-      const ink = inside && (textDark ? g[i] <= thr : g[i] > thr);
+      const ink = inkA[i] === 1;
       const v = ink ? 0 : 255;
       d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255;
       if (ink) sig = (sig * 31 + i) | 0;
@@ -3196,7 +3436,7 @@ function mountScreenReader(host, api) {
     return { c, sig: W + ':' + sig, r };
   }
   async function ocrRound() {
-    const p = P(), keys0 = ['call', 'pot', 'stack', 'bb'].filter(k => p.amt[k]).concat(p.amt.head ? ['head'] : []);
+    const p = P(), keys0 = ['call', 'pot', 'potb', 'stack', 'bb'].filter(k => p.amt[k]).concat(p.amt.head ? ['head'] : []);
     if (!keys0.length) return;
     const preps = {}; keys0.forEach(k => { preps[k] = ocrPrep(p.amt[k]); });
     // d'abord les zones qui ont changé, dans l'ordre d'importance (mise à payer, pot, tapis, blindes)
@@ -3215,8 +3455,65 @@ function mountScreenReader(host, api) {
         continue;
       }
       if (ocrCache[k] && ocrCache[k].sig === pr.sig) { seen.amt[k] = ocrCache[k].v; continue; }
-      let raw = (await w.recognize(pr.c)).data.text, t = ocrText(raw);
+      let raw = (await w.recognize(pr.c)).data.text, t = fixDigits(ocrText(raw));
       let v = parseAmount(t);
+      // zone sur deux lignes (« Call » au-dessus de « $20 ») : lue ligne par ligne si la lecture d'une seule ligne échoue
+      if (v == null && (k === 'call' || k === 'pot') && !/(check|parole)/i.test(t)) {
+        await w.setParameters({ tessedit_pageseg_mode: '6' });
+        const raw2 = (await w.recognize(pr.c)).data.text;
+        await w.setParameters({ tessedit_pageseg_mode: '7' });
+        const ln = ocrText(raw2).split(/\n+/).map(l => ({ l, v: parseAmount(l) })).filter(o => o.v != null);
+        if (ln.length) { raw = raw2; t = ocrText(raw2).replace(/\s*\n\s*/g, ' '); v = ln[0].v; }
+        else if (/(check|parole)/i.test(raw2)) { raw = raw2; t = ocrText(raw2); }
+      }
+      // lecture douteuse (« sa.9% » pour « $4,990 ») : un signe qui n'a rien à faire dans un montant, ou un tapis à une
+      // seule décimale ; relue en plus grand, la nouvelle lecture est gardée si elle est propre
+      // (un mot avec des chiffres et des lettres qui ne sont pas une unité, comme « 5H », est douteux aussi)
+      const oddWord = wd => /\d/.test(wd) && /[A-Za-z]/.test(wd.replace(/^[^\w$€£]*[$€£]?/, '').replace(/(BB|bb|[kKmM])[^\w]*$/, ''));
+      const odd = tt => /\d\S*[%#&@?!*"<>~^]|[%#&@?!*"<>~^]\S*\d/.test(tt) || fixDigits(tt).split(/\s+/).some(oddWord) || (k === 'stack' && /\d[.,]\d(?!\d)/.test(tt) && !/BB/i.test(tt));
+      if (v != null && k !== 'bb' && odd(raw)) {
+        // d'abord ligne par ligne (zone sur deux lignes : « Call » au-dessus de « $40 »), puis en plus grand
+        let ok = false;
+        if (k === 'call' || k === 'pot') {
+          await w.setParameters({ tessedit_pageseg_mode: '6' });
+          const raw2 = (await w.recognize(pr.c)).data.text;
+          await w.setParameters({ tessedit_pageseg_mode: '7' });
+          const t2 = fixDigits(ocrText(raw2)).replace(/\s*\n\s*/g, ' '), v2 = parseAmount(t2);
+          if (v2 != null && !odd(raw2)) { raw = raw2; t = t2; v = v2; ok = true; }
+        }
+        const pr2 = !ok && ocrPrep(p.amt[k], 72);
+        if (pr2 && !pr2.empty) {
+          const raw2 = (await w.recognize(pr2.c)).data.text, t2 = fixDigits(ocrText(raw2)), v2 = parseAmount(t2);
+          if (v2 != null && !odd(raw2)) { raw = raw2; t = t2; v = v2; ok = true; }
+        }
+        // toujours douteux : une mise à payer illisible reste inconnue plutôt que fausse
+        if (!ok && k === 'call') v = null;
+      }
+      if (k === 'call' && v != null && !/[A-Za-z]{3,}/.test(raw)) {
+        await w.setParameters({ tessedit_pageseg_mode: '6' });
+        const raw2 = (await w.recognize(pr.c)).data.text;
+        await w.setParameters({ tessedit_pageseg_mode: '7' });
+        const t2 = fixDigits(ocrText(raw2)).replace(/\s*\n\s*/g, ' '), v2 = parseAmount(t2);
+        if (v2 != null && /[A-Za-z]{3,}/.test(raw2) && !odd(raw2)) { raw = raw2; t = t2; v = v2; }
+      }
+      if ((k === 'call' || k === 'stack') && v != null && v > 0) {
+        const again = async H => { const q = ocrPrep(p.amt[k], H); if (q.empty) return null; const rr = (await w.recognize(q.c)).data.text, tt = fixDigits(ocrText(rr)); return { rr, tt, v: parseAmount(tt) }; };
+        const b = await again(64);
+        if (b && b.v != null && b.v !== v) {
+          const c = await again(84);
+          if (c && c.v === b.v) { raw = b.rr; t = b.tt; v = b.v; }
+        }
+      }
+      // tapis qui change d'un coup par rapport à la dernière lecture : relu en plus grand, on garde la relecture si elle
+      // est proche de l'ancien tapis
+      const prevS = k === 'stack' && ocrCache.stack && typeof ocrCache.stack.v === 'number' ? ocrCache.stack.v : null;
+      if (prevS && v != null && (v < prevS / 3 || v > prevS * 3)) {
+        const pr3 = ocrPrep(p.amt[k], 72);
+        if (!pr3.empty) {
+          const raw3 = (await w.recognize(pr3.c)).data.text, t3 = fixDigits(ocrText(raw3)), v3 = parseAmount(t3);
+          if (v3 != null && v3 >= prevS / 3 && v3 <= prevS * 3) { raw = raw3; t = t3; v = v3; }
+        }
+      }
       // montant en BB lu sans virgule (« 15 BB ») : la virgule de « 1,5 BB » est petite et se perd facilement ; on relit
       // en plus grand et on garde la lecture avec virgule si elle a exactement les mêmes chiffres
       if (v != null && v >= 10 && Number.isInteger(v) && /BB/i.test(t) && !/\d[.,]\d/.test(t)) {
@@ -3238,6 +3535,13 @@ function mountScreenReader(host, api) {
       seen.amtTxt[k] = t;
       ocrCache[k] = { sig: pr.sig, v: seen.amt[k] };
     }
+    // mise à payer plus grande que ton tapis : un « $ » lu comme un 5 ou un 8 en tête (« 54500 » pour « $4,500 »)
+    if (typeof seen.amt.call === 'number' && typeof seen.amt.stack === 'number' && seen.amt.call > seen.amt.stack && seen.amt.stack > 0) {
+      const ct = String(seen.amtTxt.call || '').replace(/[^\d.,]/g, ''), cut = /^[58]/.test(ct) ? parseAmount(ct.slice(1)) : null;
+      if (cut != null && cut <= seen.amt.stack) seen.amt.call = cut;
+    }
+    // « Total » + « Mises » du tour en cours : le pot à prendre en compte est la somme
+    if (p.amt.potb && typeof seen.amt.pot === 'number' && typeof seen.amt.potb === 'number') seen.amt.pot = Math.round((seen.amt.pot + seen.amt.potb) * 100) / 100;
   }
   // recherche du bouton du donneur : corrélation normalisée sur une image réduite et légèrement floutée
   function grayFrame(s, area) {
@@ -3650,7 +3954,8 @@ function mountScreenReader(host, api) {
     // on la relit autrement (coin agrandi, puis valeur seule). Une relecture nettement plus sûre qui dit autre chose
     // l'emporte ; un désaccord sans vainqueur, ou un chiffre qui se confond facilement (3/5, 6/8, 8/9) jamais confirmé,
     // et on ne devine pas (on relira l'image suivante, ou on te demandera)
-    let weak = rk && rk.conf < 75 ? rk : null, weakVs = null;
+    const shaky = r => r.conf < 75 || (r.conf < 85 && /^[235689]$/.test(r.t));
+    let weak = rk && shaky(rk) ? rk : null, weakVs = null;
     const beats = (r, w) => r.conf >= 80 && r.conf >= w.conf + 15;
     if (weak) rk = null;
     if (!rk) {
@@ -3667,6 +3972,7 @@ function mountScreenReader(host, api) {
           .filter(t => t.t in RANK_OCR && t.conf >= 60).sort((a, b) => a.y0 - b.y0);
         rk = ct[0];
         info0.corner = ws.map(x => x.text + ':' + Math.round(x.confidence)).join(' ');
+        if (!weak && rk && rk.conf < 75 && /^[235689]$/.test(rk.t)) { weak = rk; rk = null; info0.cornerWeak = 1; }
       } finally { await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' }); }
     }
     if (weak && rk) {
@@ -3748,7 +4054,7 @@ function mountScreenReader(host, api) {
         if (!rk && !weak) {
           const b0 = box, inter = t => Math.max(0, Math.min(t.x1, b0[2]) - Math.max(t.x0, b0[0])) * Math.max(0, Math.min(t.y1, b0[3]) - Math.max(t.y0, b0[1]));
           const area = t => Math.max(1, (t.x1 - t.x0) * (t.y1 - t.y0)), ba = (b0[2] - b0[0] + 1) * (b0[3] - b0[1] + 1);
-          const t1 = toks.filter(t => t.t in RANK_OCR && t.conf >= 45 && inter(t) >= Math.max(area(t), ba) * 0.5).sort((a, b) => b.conf - a.conf)[0];
+          const t1 = toks.filter(t => t.t in RANK_OCR && t.conf >= (/^[2-9]$|^10$/.test(t.t) ? 75 : 45) && inter(t) >= Math.max(area(t), ba) * 0.5).sort((a, b) => b.conf - a.conf)[0];
           if (t1) { rk = { t: t1.t, x0: b0[0], y0: b0[1], x1: b0[2], y1: b0[3], conf: t1.conf }; info0.tight += ' / repli ' + t1.t; }
         }
       }
@@ -3844,29 +4150,6 @@ function mountScreenReader(host, api) {
           if (sa[0][1] >= 0.88 && sa[0][1] - sa[1][1] >= 0.15) return { si: sa[0][0], why: 'coin appris incliné', v };
         }
       }
-      // symboles de référence nets ; les petits flous ne servent qu'aux tout petits symboles, quand les nets hésitent
-      suitRefs().forEach(ref => { if (!ref.small) sc[ref.si] = Math.max(sc[ref.si] === undefined ? -1 : sc[ref.si], vcorr(v, ref.v)); });
-      if (!trunc && srcH <= 14 && allowed.length === 2) {
-        const [p1, p2] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
-        if (p1[1] - p2[1] < 0.05) {
-          const s2 = {};
-          suitRefs().forEach(ref => { if (ref.small && allowed.indexOf(ref.si) >= 0) s2[ref.si] = Math.max(s2[ref.si] === undefined ? -1 : s2[ref.si], vcorr(v, ref.v)); });
-          const [q1, q2] = allowed.map(si => [si, s2[si]]).sort((x, y) => y[1] - x[1]);
-          if (q1[1] >= 0.6 && q1[1] - q2[1] >= 0.08) return { si: q1[0], why: 'petit symbole' };
-        }
-      }
-      if (byTint !== null) {
-        // la teinte apprise sur ce site désigne un symbole : on vérifie que la forme ne le contredit pas nettement
-        const other = allowed.filter(si => si !== byTint).reduce((m, si) => Math.max(m, sc[si]), -1);
-        if (sc[byTint] >= 0.45 && sc[byTint] >= other - 0.15) return { si: byTint, why: 'ok teinte', v };
-      }
-      // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
-      if (allowed.length === 1) return sc[allowed[0]] >= 0.5 ? { si: allowed[0], why: 'ok 4c', v } : { si: null, why: '4c forme' };
-      const [a, b] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
-      info0['sc' + (isNearest ? 'N' : 'L')] = a[0] + ':' + a[1].toFixed(2) + ' ' + b[0] + ':' + b[1].toFixed(2) + ' h' + Math.round((ub[3] - ub[1] + 1) * r.sh / H0);
-      if (trunc) return a[1] >= 0.65 && a[1] - b[1] >= 0.1 ? { si: a[0], why: 'ok coupé' } : { si: null, why: 'symbole coupé' };
-      // symbole minuscule (moins de 8 pixels de haut à l'écran) : forme trop floue, il faut un écart très net
-      if (srcH < 8) return a[1] >= 0.7 && a[1] - b[1] >= 0.12 ? { si: a[0], why: 'ok minuscule', v } : { si: null, why: 'symbole minuscule' };
       // départage par le haut du symbole : pointe (♠ ♦) ou arrondi / creux (♣ ♥), seulement si la forme est franche
       const row = f => {
         const y = Math.round(ub[1] + (ub[3] - ub[1]) * f);
@@ -3901,6 +4184,33 @@ function mountScreenReader(host, api) {
         if (!pointed && !round) return { si: null, why: 'forme douteuse ' + tip.toFixed(2) };
         return { si: pointed ? 2 : 1, why: 'forme' };
       };
+      // symboles de référence nets ; les petits flous ne servent qu'aux tout petits symboles, quand les nets hésitent
+      suitRefs().forEach(ref => { if (!ref.small) sc[ref.si] = Math.max(sc[ref.si] === undefined ? -1 : sc[ref.si], vcorr(v, ref.v)); });
+      if (!trunc && srcH <= 14 && allowed.length === 2) {
+        const [p1, p2] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
+        if (p1[1] - p2[1] < 0.05) {
+          const s2 = {};
+          suitRefs().forEach(ref => { if (ref.small && allowed.indexOf(ref.si) >= 0) s2[ref.si] = Math.max(s2[ref.si] === undefined ? -1 : s2[ref.si], vcorr(v, ref.v)); });
+          const [q1, q2] = allowed.map(si => [si, s2[si]]).sort((x, y) => y[1] - x[1]);
+          if (q1[1] >= 0.6 && q1[1] - q2[1] >= 0.08) {
+            const ts = topShape();
+            if (ts.si !== null && ts.si !== q1[0] && allowed.indexOf(ts.si) >= 0) return { si: null, why: 'petit symbole contredit ' + q1[0] + '>' + ts.si };
+            return { si: q1[0], why: 'petit symbole' };
+          }
+        }
+      }
+      if (byTint !== null) {
+        // la teinte apprise sur ce site désigne un symbole : on vérifie que la forme ne le contredit pas nettement
+        const other = allowed.filter(si => si !== byTint).reduce((m, si) => Math.max(m, sc[si]), -1);
+        if (sc[byTint] >= 0.45 && sc[byTint] >= other - 0.15) return { si: byTint, why: 'ok teinte', v };
+      }
+      // jeu 4 couleurs : la couleur désigne le symbole, on vérifie seulement que la forme ressemble
+      if (allowed.length === 1) return sc[allowed[0]] >= 0.5 ? { si: allowed[0], why: 'ok 4c', v } : { si: null, why: '4c forme' };
+      const [a, b] = allowed.map(si => [si, sc[si]]).sort((x, y) => y[1] - x[1]);
+      info0['sc' + (isNearest ? 'N' : 'L')] = a[0] + ':' + a[1].toFixed(2) + ' ' + b[0] + ':' + b[1].toFixed(2) + ' h' + Math.round((ub[3] - ub[1] + 1) * r.sh / H0);
+      if (trunc) return a[1] >= 0.65 && a[1] - b[1] >= 0.1 ? { si: a[0], why: 'ok coupé' } : { si: null, why: 'symbole coupé' };
+      // symbole minuscule (moins de 8 pixels de haut à l'écran) : forme trop floue, il faut un écart très net
+      if (srcH < 8) return a[1] >= 0.7 && a[1] - b[1] >= 0.12 ? { si: a[0], why: 'ok minuscule', v } : { si: null, why: 'symbole minuscule' };
       if (a[1] >= 0.6 && a[1] - b[1] >= 0.05) {
         // écart faible (♠ / ♣ se ressemblent, un symbole à moitié dans l'ombre) : le haut du symbole ne doit pas dire l'inverse
         if (a[1] - b[1] < 0.12) {
@@ -4046,8 +4356,8 @@ function mountScreenReader(host, api) {
     }
     if (!p.cards[0] || !p.cards[1]) { if (preset() && layout && tick % 4 === 0 && trackHero(layout)) { layout = null; info(); } return; }
     const r = read();
-    const heroKey = r.cards.slice(0, 2).join();
-    if (heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
+    const hk2 = r.cards.slice(0, 2), heroKey = hk2.every(c => typeof c === 'number') ? hk2.slice().sort((a, b) => a - b).join() : null;
+    if (heroKey !== null && heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
     r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) {
       const t0 = performance.now(), fb = findButton(), ms = Math.round(performance.now() - t0);
