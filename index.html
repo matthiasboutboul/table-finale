@@ -3082,7 +3082,8 @@ function mountScreenReader(host, api) {
     const out = {
       cards: r.cards.map(c => (typeof c === 'number' ? c : null)),
       amt: {}, opp: pm && layout ? countBacks(layout) : p.seats.length && r.seats.indexOf('?') < 0 ? r.seats.filter(s => s === 1).length : null,
-      pos: posInfo ? posInfo.pos : null
+      pos: posInfo ? posInfo.pos : null,
+      players: pm ? (seen.players || null) : (posInfo && posInfo.n ? posInfo.n : null)
     };
     AMT_KEYS.forEach(k => { if (typeof seen.amt[k] === 'number') out.amt[k] = seen.amt[k]; });
     const sig = JSON.stringify(out);
@@ -3285,6 +3286,31 @@ function levelPre(res, ctx, lv) {
   return res;
 }
 
+// tête-à-tête : la petite blinde (le bouton) ouvre très large, la grosse blinde défend large
+function liveHU(ctx, sit, toBB) {
+  const { hero, pos, stackBB } = ctx, key = cardsToKey(hero[0], hero[1]), pct = CUM_PCT[key], name = handNameFr(key);
+  const amt = bbs => (ctx.bb && ctx.bb !== 1 ? ' (' + amtFmt(Math.round(bbs * ctx.bb * 10) / 10) + ')' : '');
+  const base = name + ' : dans les ' + fmt0(pct) + ' % meilleures mains.';
+  if (pos === 'SB' && sit === 'first') {
+    if (stackBB <= 16) {
+      const cut = pushPct('SB', clamp(stackBB, 5, 15)), go = pct <= cut;
+      return { k: go ? 'allin' : 'fold', label: go ? 'Tapis' : 'Se coucher', why: 'En tête-à-tête à ' + nb(stackBB) + ' BB, la petite blinde pousse environ ' + fmt0(cut) + ' % des mains.', lines: [base, 'Tu es le bouton : chaque tapis met la grosse blinde sous pression.'], sit };
+    }
+    const go = pct <= 65;
+    return { k: go ? 'raise' : 'fold', label: go ? 'Relancer à 2,2 BB' + amt(2.2) : 'Se coucher', why: 'En tête-à-tête, la petite blinde est le bouton : elle ouvre environ 65 % des mains.', lines: [base, 'Tu joueras en position après le flop, ce qui justifie une ouverture très large.'], sit };
+  }
+  if (pos === 'BB' && sit === 'open') {
+    const three = pct <= 12, call = pct <= 55, to = Math.round(toBB * 3 * 10) / 10;
+    return { k: three ? 'raise' : call ? 'call' : 'fold', label: three ? 'Relancer à ' + nb(to) + ' BB' + amt(to) : call ? 'Payer' : 'Se coucher',
+      why: 'En tête-à-tête, la grosse blinde défend large contre l\'ouverture du bouton : environ 55 % des mains paient, les 12 % meilleures relancent.', lines: [base, 'Tu as déjà mis 1 BB et la cote est bonne : se coucher trop souvent laisse le bouton voler les blindes.'], sit };
+  }
+  if (pos === 'BB' && sit === 'shove') {
+    const thr = clamp(40 - (Math.min(stackBB, toBB) - 10) * 1.5, 18, 60), call = pct <= thr;
+    return { k: call ? 'call' : 'fold', label: call ? 'Payer' : 'Se coucher', why: 'En tête-à-tête, face à un tapis de ' + nb(toBB) + ' BB, on paie environ ' + fmt0(thr) + ' % des mains.', lines: [base, 'Le bouton pousse très large en tête-à-tête : ta main n\'a pas besoin d\'être forte pour payer.'], sit };
+  }
+  return null;
+}
+
 // préflop : situation déduite des montants, puis le coach de la revue de main
 function livePre(ctx) {
   const { hero, pos, stackBB, callBB, potBB } = ctx;
@@ -3309,6 +3335,10 @@ function livePre(ctx) {
   };
   if (st.sit === 'limp' && before.length < st.limpers) st.limpers = Math.max(1, before.length);
   if (st.sit === 'limp' && !before.length) st.sit = 'first';
+  if (ctx.players === 2) {
+    const hu = liveHU(ctx, st.sit, toBB);
+    if (hu) { if (guess) hu.lines.unshift('Situation lue : ' + guess + '. Corrige-la avec « Situation » si besoin.'); return hu; }
+  }
   const b = rvBuild(st);
   if (b.error) return null;
   const adv = coachAdvice(b.h, b.hero);
@@ -3419,7 +3449,7 @@ function liveAdvise(o) {
   const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb, pos = o.pos;
   const stackBB = stack != null && bb > 0 ? stack / bb : null;
   const need = call > 0 ? call / (pot + call) : 0, fair = 1 / (nEq + 1);
-  const ctx = { hero, board, eq, need, fair, pot, call, stack, street, nOpp: nEq, pos, stackBB, bb, sit: o.sit || 'auto', sims };
+  const ctx = { hero, board, eq, need, fair, pot, call, stack, street, nOpp: nEq, pos, stackBB, bb, sit: o.sit || 'auto', sims, players: o.players || null };
   let res = null, note;
   if (street === 'pre') {
     if (pos && bb > 0) {
@@ -3507,6 +3537,7 @@ function wLive(host) {
       });
       if (r.opp !== st.autoOpp) { st.autoOpp = r.opp; ch = true; }
       if (r.pos !== st.autoPos) { st.autoPos = r.pos; ch = true; }
+      if (r.players !== st.autoPlayers) { st.autoPlayers = r.players; ch = true; }
       if (ch) paint();
     }
   });
@@ -3574,7 +3605,7 @@ function wLive(host) {
   function compute() {
     const v = liveAdvise({
       hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: nOpp(), prof: st.prof, lvl: st.lvl, sit: st.sit, pos: posNow(),
-      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(st.stack), bb: liveNum(st.bb)
+      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(st.stack), bb: liveNum(st.bb), players: st.autoPlayers || null
     });
     if (v.noHand) log.end();
     if (v.res) log.track(v, reader.active() ? reader.site() : 'manuel');
@@ -3686,7 +3717,7 @@ function wPocket(root) {
   function compute() {
     const v = liveAdvise({
       hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: st.opp, prof: cfg.prof, lvl: cfg.lvl, sit: 'auto', pos: pos(),
-      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(cfg.stack), bb: bbN()
+      pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(cfg.stack), bb: bbN(), players: cfg.players
     });
     last = v;
     if (v.noHand) log.end();
