@@ -429,6 +429,11 @@ input[type=range] { width: 100%; accent-color: var(--brass); height: 32px; }
 .ptab th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 6px 8px; }
 .ptab td { padding: 8px 6px; border-top: 1px solid var(--line); }
 .pk-hint { color: var(--orange); }
+.icm-rows { display: grid; gap: 6px; }
+.icm-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center; }
+.icm-row input { min-height: 40px; }
+.icm-table { overflow-x: auto; margin-top: 4px; }
+.ptab tr.me td { color: var(--brass); }
 .pk-bilan { display: block; margin: 14px 0 4px; color: var(--brass); font-weight: 600; text-decoration: none; }
 .chips[data-k=sess] button.on { background: var(--brass); }
 .lh { padding: 10px 12px; background: var(--panel-2); border-radius: 10px; }
@@ -3888,6 +3893,101 @@ function liveStatsHTML() {
     '<div class="row" style="margin-top:12px"><a class="btn sm" href="#bilan">Bilan de la dernière session</a><button class="btn ghost sm" data-lclear>Effacer l\'historique</button></div>';
 }
 
+/* ---------- ICM : la valeur en prix des tapis en fin de tournoi (modèle de Malmuth-Harville) ---------- */
+function icmEV(stacks, prizes) {
+  const n = stacks.length, P = prizes.slice(0, n), memo = new Map();
+  // ev(mask) : espérance de prix de chaque joueur encore dans « mask », pour les places restantes
+  function ev(mask) {
+    if (memo.has(mask)) return memo.get(mask);
+    const out = new Array(n).fill(0), alive = [];
+    for (let i = 0; i < n; i++) if (mask & (1 << i)) alive.push(i);
+    const k = n - alive.length;
+    if (k >= P.length || !alive.length) { memo.set(mask, out); return out; }
+    const tot = alive.reduce((a, i) => a + stacks[i], 0);
+    if (tot <= 0) { memo.set(mask, out); return out; }
+    alive.forEach(j => {
+      const pj = stacks[j] / tot;
+      if (!pj) return;
+      out[j] += pj * P[k];
+      const sub = ev(mask & ~(1 << j));
+      alive.forEach(i => { if (i !== j) out[i] += pj * sub[i]; });
+    });
+    memo.set(mask, out);
+    return out;
+  }
+  return ev((1 << n) - 1);
+}
+function wICM(host) {
+  const u = uid();
+  const st = { stacks: ['3200', '2100', '1400', '800'], prizes: '50, 30, 20', hero: 0, hand: 'A5s', range: 30, sb: '100', bb: '200' };
+  host.innerHTML =
+    '<div class="panel"><p class="small muted">En fin de tournoi, un jeton perdu coûte plus cher qu\'un jeton gagné ne rapporte : l\'ICM traduit les tapis en part des prix.</p>' +
+    '<div class="lbl" style="margin-bottom:6px">Les tapis restants (touche « Toi » pour choisir ta ligne)</div><div class="icm-rows"></div>' +
+    '<div class="row" style="margin:8px 0 12px"><button class="btn ghost sm" data-i="add">Ajouter un joueur</button><button class="btn ghost sm" data-i="del">Retirer le dernier</button></div>' +
+    '<div class="field"><label for="ip' + u + '">Prix, du 1er au dernier payé (en % ou en euros)</label><input id="ip' + u + '" data-i="prizes" type="text" value="50, 30, 20" autocomplete="off"></div>' +
+    '<div class="icm-out" aria-live="polite"></div>' +
+    '<h3 style="margin-top:18px">Tapis ou couché, en petite blinde</h3>' +
+    '<p class="small muted">Tout le monde s\'est couché jusqu\'à toi, en petite blinde. Le joueur juste après toi est la grosse blinde.</p>' +
+    '<div class="row"><div class="field"><label for="ih' + u + '">Ta main (ex. A5s, KQo, 77)</label><input id="ih' + u + '" data-i="hand" type="text" value="A5s" autocomplete="off" autocapitalize="characters"></div>' +
+    '<div class="field"><label for="isb' + u + '">Petite blinde</label><input id="isb' + u + '" data-i="sb" type="text" inputmode="decimal" value="100"></div>' +
+    '<div class="field"><label for="ibb' + u + '">Grosse blinde</label><input id="ibb' + u + '" data-i="bb" type="text" inputmode="decimal" value="200"></div></div>' +
+    '<div class="field" style="margin-top:8px"><label for="ir' + u + '">La grosse blinde paie avec ses <b class="rv">30 %</b> meilleures mains</label><input id="ir' + u + '" data-i="range" type="range" min="5" max="70" value="30"></div>' +
+    '<div class="pf-out" aria-live="polite"></div></div>';
+  const rowsBox = $('.icm-rows', host), out = $('.icm-out', host), pfOut = $('.pf-out', host);
+  const num = v => { const x = liveNum(v); return x != null && x >= 0 ? x : 0; };
+  const prizesOf = () => String(st.prizes).split(/[;,\s]+/).map(num).filter(x => x > 0);
+  const name = i => (i === st.hero ? 'Toi' : 'Joueur ' + (i + 1));
+  function paintRows() {
+    rowsBox.innerHTML = st.stacks.map((v, i) => '<div class="icm-row"><button class="chip' + (i === st.hero ? ' on' : '') + '" data-hero="' + i + '">' + name(i) + '</button><input data-stack="' + i + '" type="text" inputmode="decimal" value="' + esc(v) + '" aria-label="Tapis de ' + name(i) + '"></div>').join('');
+  }
+  let timer = null;
+  function calc() {
+    const stacks = st.stacks.map(num), prizes = prizesOf(), tot = stacks.reduce((a, b) => a + b, 0);
+    if (stacks.length < 2 || !prizes.length || tot <= 0) { out.innerHTML = '<p class="err">Indique au moins deux tapis et un prix.</p>'; pfOut.innerHTML = ''; return; }
+    const pool = prizes.reduce((a, b) => a + b, 0), ev = icmEV(stacks, prizes);
+    out.innerHTML = '<div class="icm-table"><table class="ptab"><thead><tr><th>Joueur</th><th>Jetons</th><th>Part des jetons</th><th>Part des prix (ICM)</th></tr></thead><tbody>' +
+      stacks.map((sv, i) => '<tr' + (i === st.hero ? ' class="me"' : '') + '><td>' + name(i) + '</td><td>' + amtFmt(sv) + '</td><td>' + fmt1(sv / tot * 100) + ' %</td><td><b>' + fmt1(ev[i] / pool * 100) + ' %</b>' + (Math.abs(pool - 100) > 0.01 ? ' <span class="muted">(' + amtFmt(Math.round(ev[i] * 100) / 100) + ')</span>' : '') + '</td></tr>').join('') +
+      '</tbody></table></div><p class="small muted">Le plus gros tapis vaut moins en prix qu\'en jetons, le plus petit vaut plus : c\'est pour ça qu\'on prend moins de risques près des places payées.</p>';
+    pushFold(stacks, prizes, pool);
+  }
+  function pushFold(stacks, prizes, pool) {
+    const h = st.hero, v = (st.hero + 1) % stacks.length, sb = num(st.sb), bb = num(st.bb), H = stacks[h], V = stacks[v];
+    const key = String(st.hand || '').trim().toUpperCase().replace(/^([AKQJT2-9])([AKQJT2-9])([SO])?$/, (m, a, b, c) => a + b + (c ? c.toLowerCase() : ''));
+    if (!(key in CUM_PCT)) { pfOut.innerHTML = '<p class="err">Écris ta main comme A5s, KQo ou 77.</p>'; return; }
+    if (H <= sb || V <= bb) { pfOut.innerHTML = '<p class="err">Les tapis doivent couvrir les blindes.</p>'; return; }
+    const hero = combosOf(key)[0], pc = st.range / 100;
+    const r = equity(hero, [], { type: 'range', combos: setToCombos(topPercent(st.range), new Set(hero)) }, 6000), e = r ? r.eq : 0.5;
+    const val = arr => icmEV(arr, prizes)[h] / pool * 100;
+    const with2 = (a, b) => stacks.map((x, i) => (i === h ? a : i === v ? b : x));
+    const E = Math.min(H, V);
+    const evFold = val(with2(H - sb, V + sb));
+    const evSteal = val(with2(H + bb, V - bb));
+    const evWin = val(with2(H + E, V - E)), evLose = val(with2(H - E, V + E));
+    const evPush = (1 - pc) * evSteal + pc * (e * evWin + (1 - e) * evLose);
+    const chipFold = -sb, chipPush = (1 - pc) * bb + pc * (e * E - (1 - e) * E);
+    const go = evPush > evFold, d = evPush - evFold;
+    pfOut.innerHTML = '<div class="kv">' + fact('Tapis (ICM)', fmt1(evPush) + ' %') + fact('Couché (ICM)', fmt1(evFold) + ' %') + fact('Ton équité si payé', fmt1(e * 100) + ' %') + '</div>' +
+      '<div class="verdict ' + (Math.abs(d) < 0.15 ? 'lim' : go ? 'ok' : 'no') + '">' + (Math.abs(d) < 0.15 ? 'Cas limite : tapis et abandon se valent en prix.' : go ? 'Tapis : il rapporte ' + fmt1(d) + ' point' + (d >= 2 ? 's' : '') + ' de part des prix de plus que l\'abandon.' : 'Couché : le tapis coûterait ' + fmt1(-d) + ' point' + (-d >= 2 ? 's' : '') + ' de part des prix.') + '</div>' +
+      '<p class="small muted" style="margin-top:8px">En jetons seulement, le tapis ' + (chipPush > chipFold ? 'rapporterait' : 'coûterait') + ' ' + amtFmt(Math.round(Math.abs(chipPush - chipFold))) + ' jetons en moyenne' + ((chipPush > chipFold) !== go ? ' : ici, l\'ICM change la décision.' : '.') + '</p>';
+  }
+  function sched() { clearTimeout(timer); timer = later(calc, 80); }
+  host.addEventListener('input', e => {
+    const t = e.target;
+    if (t.dataset.stack !== undefined) st.stacks[+t.dataset.stack] = t.value;
+    else if (t.dataset.i === 'range') { st.range = +t.value; $('.rv', host).textContent = t.value + ' %'; }
+    else if (t.dataset.i) st[t.dataset.i] = t.value;
+    sched();
+  });
+  host.addEventListener('click', e => {
+    const hb = e.target.closest('[data-hero]'), b = e.target.closest('[data-i=add],[data-i=del]');
+    if (hb) { st.hero = +hb.dataset.hero; paintRows(); calc(); }
+    else if (b && b.dataset.i === 'add' && st.stacks.length < 9) { st.stacks.push('1000'); paintRows(); calc(); }
+    else if (b && b.dataset.i === 'del' && st.stacks.length > 2) { st.stacks.pop(); if (st.hero >= st.stacks.length) st.hero = 0; paintRows(); calc(); }
+  });
+  paintRows();
+  calc();
+}
+
 const OUTILS_NOTE = '<p class="rule-note"><b>Étude uniquement.</b> Le simulateur d\'équité entre dans la catégorie des calculateurs d\'équité que les règles de Winamax listent parmi les logiciels interdits, sans préciser de limite horaire : ferme le logiciel Winamax avant de t\'en servir.</p>';
 
 VIEWS.outils = root => {
@@ -3900,6 +4000,7 @@ VIEWS.outils = root => {
     '<h3 class="tool-h">Ranges de départ</h3><div id="t2"></div>' +
     '<h3 class="tool-h">Cotes du pot</h3><div id="t3"></div>' +
     '<h3 class="tool-h">Payer un all-in</h3><div id="t4"></div>' +
+    '<h3 class="tool-h">ICM : la valeur de tes jetons</h3><div id="t6"></div>' +
     '<h3 class="tool-h">Stack en BB</h3><div id="t5"></div>';
   wLive($('#tl', root));
   wReview($('#t0', root));
@@ -3907,6 +4008,7 @@ VIEWS.outils = root => {
   mountRangeGrid($('#t2', root), { mode: 'both' });
   wOdds($('#t3', root));
   wCall($('#t4', root));
+  wICM($('#t6', root));
   wBB($('#t5', root));
 };
 
