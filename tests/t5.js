@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const fs = require('fs'), SP = __dirname + '/';
+const fs = require('fs'), SP = (process.env.TF_ASSETS || __dirname) + '/';
 const NM = SP + 'ocr/node_modules/';
 (async () => {
   const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 760, height: 1900 } });

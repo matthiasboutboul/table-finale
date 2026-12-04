@@ -1,6 +1,6 @@
 // Table de test « coins » : cartes en main qui se chevauchent / inclinées / coupées / décalées
 const { chromium } = require('playwright');
-const fs = require('fs'), SP = __dirname + '/', NM = SP + 'ocr/node_modules/';
+const fs = require('fs'), SP = (process.env.TF_ASSETS || __dirname) + '/', NM = SP + 'ocr/node_modules/';
 const MODE = process.argv[2] || 'overlap';
 (async () => {
   const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 900, height: 1900 } });
