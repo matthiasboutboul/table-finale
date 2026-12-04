@@ -2241,7 +2241,7 @@ function mountScreenReader(host, api) {
   const autoFail = new Map(), failedNow = k => autoFail.has(k) && autoFail.get(k) === symGen;
   let lastDetect = null;
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
-  let dealt = new Set(), handKey = '', btnOwner = null, layout = null;
+  let dealt = new Set(), handKey = '', btnHand = null, btnOwner = null, layout = null;
   const preset = () => P().auto || null;
   let detecting = false;
   const skip = new Set();
@@ -2925,8 +2925,35 @@ function mountScreenReader(host, api) {
   const ccan = mk(CARD_W, CARD_H), cctx = ccan.getContext('2d', { willReadFrequently: true });
   const ccan2 = mk(6, 8), cctx2 = ccan2.getContext('2d', { willReadFrequently: true });
   const dcan = mk(32, 16), dctx = dcan.getContext('2d', { willReadFrequently: true });
-  function sampleCard(z) {
-    const r = px(z);
+  // tes cartes se soulèvent un peu quand c'est à toi de parler, ou se posent quelques pixels plus haut ou plus bas
+  // d'une main à l'autre : la zone de lecture est recalée verticalement sur le bord haut de la face blanche,
+  // pour ne pas lire une carte coupée en haut (là où est la valeur). Zones trouvées par la détection seulement :
+  // une zone dessinée à la main peut avoir une marge au-dessus de la carte.
+  const snapCan = mk(12, 64), snapCtx = snapCan.getContext('2d', { willReadFrequently: true });
+  function snapTop(r) {
+    const vh = video.videoHeight, top = Math.max(0, r.sy - r.sh * 0.35), bot = Math.min(vh, r.sy + r.sh * 0.5), hh = bot - top;
+    if (hh < 12 || r.sw < 8) return r;
+    const RH = Math.max(16, Math.min(96, Math.round(hh)));
+    if (snapCan.height !== RH) snapCan.height = RH;
+    snapCtx.drawImage(video, r.sx + r.sw * 0.2, top, r.sw * 0.6, hh, 0, 0, 12, RH);
+    const d = snapCtx.getImageData(0, 0, 12, RH).data, fr = [];
+    for (let y = 0; y < RH; y++) {
+      let n = 0;
+      for (let x = 0; x < 12; x++) { const i = (y * 12 + x) * 4, mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]); if (mn > 160 && mx - mn < 70) n++; }
+      fr.push(n / 12);
+    }
+    // bord haut : deux lignes sans face blanche au-dessus, trois lignes de face blanche en dessous ; le plus proche de la zone
+    const z0 = (r.sy - top) / hh * RH;
+    let best = null;
+    for (let y = 2; y < RH - 3; y++) if (fr[y] >= 0.6 && fr[y + 1] >= 0.6 && fr[y + 2] >= 0.6 && fr[y - 1] < 0.35 && fr[y - 2] < 0.35 && (best === null || Math.abs(y - z0) < Math.abs(best - z0))) best = y;
+    if (best === null) return r;
+    const dy = (best - z0) / RH * hh;
+    if (Math.abs(dy) < r.sh * 0.04 || Math.abs(dy) > r.sh * 0.3) return r;
+    return Object.assign({}, r, { sy: Math.max(0, Math.min(vh - r.sh, r.sy + dy)) });
+  }
+  const snapOn = i => i < 2 && !!preset() && preset().kind !== 'pm' && !preset().heroManual;
+  function sampleCard(z, i) {
+    const r = i != null && snapOn(i) ? snapTop(px(z)) : px(z);
     cctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, CARD_W, CARD_H);
     cctx2.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, 6, 8);
     const d = cctx.getImageData(0, 0, CARD_W, CARD_H).data, d2 = cctx2.getImageData(0, 0, 6, 8).data;
@@ -3046,11 +3073,35 @@ function mountScreenReader(host, api) {
     for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) A[y * FW + x] = (B[Math.max(0, y - 1) * FW + x] + B[y * FW + x] + B[Math.min(FH - 1, y + 1) * FW + x]) / 3;
     return { F: A, FW, FH };
   }
+  // taille apparente du bouton par rapport au modèle : sur une table en perspective, il est plus petit au fond
+  // de la table et plus grand près de toi. On cherche à la taille du modèle, à la dernière taille qui a marché
+  // et à une autre taille, à tour de rôle ; le meilleur score l'emporte (léger avantage à la taille du modèle).
+  const BTN_F = [0.8, 1.25, 0.67, 1.5], btnF = new WeakMap();
   function findButton(b0) {
     const p = P(), b = b0 || p.btn; if (!b) return null;
-    const A = b.area || [0, 0, 1, 1];
-    const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth), A); if (!g) return null;
+    const m = btnF.get(b) || { last: 1, rot: 0 }; btnF.set(b, m);
+    // la dernière taille qui a marché d'abord ; une autre seulement si le jeton n'est pas trouvé avec certitude
+    const tries = [m.last]; if (m.last !== 1) tries.push(1);
+    let res = null;
+    const tryF = f => {
+      const r = matchButton(b, f);
+      if (r && (!res || r.c - (f === 1 ? 0 : 0.02) > res.c - (res.f === 1 ? 0 : 0.02))) res = Object.assign(r, { f });
+    };
+    tries.forEach(f => { if (!res || res.c < 0.85) tryF(f); });
+    if (!res || res.c < 0.85) {
+      m.rot = (m.rot + 1) % BTN_F.length;
+      const f = BTN_F[m.rot] !== m.last ? BTN_F[m.rot] : BTN_F[(m.rot + 1) % BTN_F.length];
+      tryF(f);
+    }
+    if (!res || res.c < 0.75) return null;
+    m.last = res.f;
+    return res.at;
+  }
+  function matchButton(b, f) {
+    const p = P(), A = b.area || [0, 0, 1, 1];
+    const g = grayFrame(b.tw / Math.max(1, b.r[2] * video.videoWidth) / f, A); if (!g) return null;
     const { F, FW, FH } = g, tw = b.tw, th = b.th;
+    if (FW < tw || FH < th) return null;
     // on ne compare que le disque central du jeton : ses abords changent (carte posée à côté, mise, tapis)
     const R2 = (Math.min(tw, th) * 0.45) ** 2, idx = [];
     for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) if ((i + 0.5 - tw / 2) ** 2 + (j + 0.5 - th / 2) ** 2 <= R2) idx.push(j * tw + i);
@@ -3094,7 +3145,7 @@ function mountScreenReader(host, api) {
         });
       });
     }
-    return best >= 0.75 ? [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] : null;
+    return { c: best, at: [A[0] + (bx + tw / 2) / FW * A[2], A[1] + (by + th / 2) / FH * A[3]] };
   }
   // modèle du bouton : 14 points de large, moins si la zone où on le cherchera est très grande par rapport à lui
   // (écran entier, grand écran) ; il est lu sur un petit morceau de l'image, flouté comme pour la recherche
@@ -3139,7 +3190,7 @@ function mountScreenReader(host, api) {
     const p = P(), res = { cards: [], amt: {}, seats: [], unk: null }, smps = [];
     for (let i = 0; i < 7; i++) {
       if (!p.cards[i]) { res.cards.push(null); smps.push(null); continue; }
-      const smp = sampleCard(p.cards[i]); smps.push(smp);
+      const smp = sampleCard(p.cards[i], i); smps.push(smp);
       // une image mémorisée ne vaut que pour une carte quasi identique, haut de la carte (la valeur) compris ;
       // une carte seulement ressemblante est relue
       const m = matchCard(smp);
@@ -3696,8 +3747,12 @@ function mountScreenReader(host, api) {
     if (heroKey !== handKey) { handKey = heroKey; dealt = new Set(); }
     r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) {
-      const nb = findButton();
-      if (window.__tfDebug && String(nb) !== String(seen.btnAt)) window.__tfDebug.push({ why: 'btnAt', at: nb && nb.map(v => +v.toFixed(3)), seats: P().seats.map(z => center(z).map(v => +v.toFixed(3))) });
+      const t0 = performance.now(), fb = findButton(), ms = Math.round(performance.now() - t0);
+      // pas trouvé sur cette image (caché un instant par une animation, une mise) : pendant la même main, le bouton
+      // n'a pas bougé, on garde sa dernière place ; à la main suivante, on ne garde rien
+      const nb = fb || (btnHand === handKey ? seen.btnAt : null);
+      if (fb) btnHand = handKey;
+      if (window.__tfDebug && String(nb) !== String(seen.btnAt)) window.__tfDebug.push({ why: 'btnAt', at: nb && nb.map(v => +v.toFixed(3)), ms, seats: P().seats.map(z => center(z).map(v => +v.toFixed(3))) });
       seen.btnAt = nb;
     }
     if (p.sbB && (tick % 8 === 3 || seen.sbAt === undefined)) seen.sbAt = findButton(p.sbB);
@@ -3714,7 +3769,7 @@ function mountScreenReader(host, api) {
     if (todo.length && !autoBusy) startAuto(r.smps[todo[0]], autoKey(r.smps[todo[0]]));
     if (!ocrBusy && (AMT_KEYS.some(k => p.amt[k]) || p.amt.head)) { ocrBusy = true; ocrRound().catch(() => {}).then(() => { ocrBusy = false; if (ocrState === 'off') info(); }); }
     if (teach && teach.kind === 'card' && p.cards[teach.i]) {
-      const smp = sampleCard(p.cards[teach.i]), img = $('img', teachBox);
+      const smp = sampleCard(p.cards[teach.i], teach.i), img = $('img', teachBox);
       // une autre carte est arrivée à cet endroit sans réponse : on referme et on retente la lecture
       if (!teach.manual && teach.key && autoKey(smp) !== teach.key && !failedNow(autoKey(smp))) { endTeach(); return; }
       teach.smp = smp;
@@ -3863,13 +3918,13 @@ function mountScreenReader(host, api) {
     learn(c) {
       if (!teach || teach.kind !== 'card') return;
       const z = P().cards[teach.i];
-      learnCard(c, z ? sampleCard(z) : teach.smp);
+      learnCard(c, z ? sampleCard(z, teach.i) : teach.smp);
       if (z) learnTint(c & 3, cardTint(px(z)));
       // ta réponse apprend aussi l'aspect du symbole sur ce site : la prochaine fois, plus de question pour lui
       symLearn(c & 3, teach.key && lastSym.get(teach.key));
       skip.delete('c' + teach.i); endTeach(); lastSig = ''; info();
     },
-    reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleCard(z) }); }
+    reteach(i) { const z = P().cards[i]; if (!stream || !z) return; askTeach({ kind: 'card', i, manual: true, smp: sampleCard(z, i) }); }
   };
 }
 

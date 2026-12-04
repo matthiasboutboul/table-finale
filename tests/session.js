@@ -1,0 +1,190 @@
+// Session de plusieurs mains : le bouton fait le tour de la table, tes cartes changent à chaque main,
+// tu te couches parfois (cartes retirées ou assombries). Tapis en dégradé avec un léger grain, table en perspective
+// (le bouton est plus petit au fond de la table), mises en jetons devant les joueurs.
+// Pour chaque main : cartes lues (justes, question ou fausses) et position lue.
+const { chromium } = require('playwright');
+const fs = require('fs'), path = require('path');
+const NM = (process.env.TF_ASSETS || __dirname) + '/ocr/node_modules/';
+const CASES = {
+  six: { seats: 5, shape: 'oval', felt: ['#2f8a55', '#0f3d24'], persp: 0.7, chips: true, lang: 'fr' },
+  // distribution animée (tes cartes arrivent de dos puis se retournent) et cartes soulevées quand c'est à toi
+  six_anime: { seats: 5, shape: 'oval', felt: ['#2f8a55', '#0f3d24'], persp: 0.7, chips: true, lang: 'fr', anim: true, raise: true },
+  neuf_anime: { seats: 8, shape: 'rect', felt: ['#2a5f9a', '#0d2340'], persp: 0.7, chips: true, lang: 'en', anim: true, raise: true, dealer: 'red' },
+  neuf: { seats: 8, shape: 'rect', felt: ['#2a5f9a', '#0d2340'], persp: 0.7, chips: true, lang: 'en' },
+  six_plat: { seats: 5, shape: 'oval', felt: ['#1d6b3f', '#1d6b3f'], persp: 1, chips: false, lang: 'fr' },
+  neuf_gris: { seats: 8, shape: 'oval', felt: ['#4a4e55', '#1c1e22'], persp: 0.75, chips: true, lang: 'fr', dealer: 'grey' },
+  six_rouge: { seats: 5, shape: 'rect', felt: ['#8a2a34', '#3a0c12'], persp: 0.7, chips: true, lang: 'en', dealer: 'red' }
+};
+const NAME = process.argv[2] || 'six', C = Object.assign({}, CASES[NAME], JSON.parse(process.env.TF_OPT || '{}')), HANDS = +(process.argv[3] || (C.seats + 3));
+// mains distribuées (les mêmes à chaque essai)
+const DECK = [['Js', '9h'], ['Ad', '7c'], ['Qh', 'Qs'], ['5d', '4d'], ['Kc', 'Th'], ['8s', '2h'], ['Ah', 'Ks'], ['6c', '6h'], ['Td', '3s'], ['Jh', 'Jc'], ['9c', '8d'], ['As', '2c']];
+const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd', 'Tc', '3h'], ['8h', '6s', '2s'], ['Kd', '5c', '4h'], ['Qc', 'Jd', '9s'], ['3c', '3d', 'Ts'], ['Ah', '8c', '6d'], ['Kh', '9h', '2c'], ['Tc', '7d', '4s'], ['Qd', '5h', '5c']];
+(async () => {
+  const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 900, height: 1900 } });
+  await ctx.route('https://cdn.jsdelivr.net/npm/**', async route => {
+    const u = new URL(route.request().url()).pathname.replace(/^\/npm\//, '');
+    const m = /^(@[^/]+\/[^@/]+|[^@/]+)@[^/]+\/(.*)$/.exec(u), file = m && NM + m[1] + '/' + m[2];
+    if (!file || !fs.existsSync(file)) return route.fulfill({ status: 404, body: '' });
+    route.fulfill({ status: 200, body: fs.readFileSync(file), headers: { 'Content-Type': file.endsWith('.js') ? 'application/javascript' : file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream', 'Access-Control-Allow-Origin': '*' } });
+  });
+  const p = await ctx.newPage();
+  const errs = []; p.on('pageerror', e => errs.push(e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 3).join(' ').replace(/\s+/g, ' ').slice(0, 160)));
+  p.on('dialog', d => d.accept('Session ' + NAME));
+  await p.addInitScript(C => {
+    window.__tfDebug = [];
+    window.__t = { hero: ['Js', '9h'], board: [], pot: 30, call: 20, stack: 1460, bb: 20, btn: 1, backs: [], bets: {}, heroDim: false };
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
+      c.style.cssText = 'position:fixed;left:-3000px;top:0'; document.body.appendChild(c); window.__tc = c;
+      const x = c.getContext('2d');
+      // grain fixe du tapis (bruit léger), calculé une fois
+      const grain = document.createElement('canvas'); grain.width = 1280; grain.height = 800;
+      { const g = grain.getContext('2d'), im = g.createImageData(1280, 800); let s = 7;
+        for (let i = 0; i < im.data.length; i += 4) { s = (s * 1103515245 + 12345) & 0x7fffffff; const v = s % 2 ? 255 : 0; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = (s >> 8) % 14; }
+        g.putImageData(im, 0, 0); }
+      const SY = { s: '♠', h: '♥', d: '♦', c: '♣' }, RED = { h: 1, d: 1 };
+      const card = (str, X, Y, dim) => {
+        x.fillStyle = '#fafafa'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill();
+        x.fillStyle = RED[str[1]] ? '#cc1f2b' : '#151515'; x.textAlign = 'center';
+        const rk = str[0] === 'T' ? '10' : str[0];
+        x.font = 'bold 20px sans-serif'; x.fillText(rk, X + 12, Y + 21); x.font = '16px sans-serif'; x.fillText(SY[str[1]], X + 12, Y + 39); x.font = '40px sans-serif'; x.fillText(SY[str[1]], X + 38, Y + 66);
+        x.textAlign = 'left';
+        if (dim) { x.fillStyle = 'rgba(0,0,0,0.55)'; x.beginPath(); x.roundRect(X, Y, 64, 92, 6); x.fill(); }
+      };
+      const N = C.seats, SEATS = [], BTNS = [], BETS = [];
+      for (let k = 1; k <= N; k++) {
+        const a = (90 + k * 360 / (N + 1)) * Math.PI / 180, sx = 640 + 470 * Math.cos(a), sy = 380 + 225 * Math.sin(a);
+        SEATS.push([Math.round(sx - 34), Math.round(sy - 23)]);
+        BTNS.push([Math.round(640 + 360 * Math.cos(a) + 28 * Math.sin(a)), Math.round(380 + 150 * Math.sin(a))]);
+        BETS.push([Math.round(640 + 330 * Math.cos(a) - 30 * Math.sin(a)), Math.round(380 + 135 * Math.sin(a))]);
+      }
+      BTNS.push([745, 610]); BETS.push([560, 520]);
+      window.__t.backs = SEATS.map(() => 1); window.__t.heroBtn = N; window.__t.nSeats = N;
+      // perspective : 1 en bas de la table, C.persp au fond
+      const sc = y => C.persp + (1 - C.persp) * Math.max(0, Math.min(1, (y - 140) / 470));
+      const chip = (cx, cy, r, col) => {
+        x.fillStyle = col; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill();
+        x.strokeStyle = '#fff'; x.lineWidth = r * 0.35; x.setLineDash([r * 0.5, r * 0.55]); x.beginPath(); x.arc(cx, cy, r * 0.8, 0, 7); x.stroke(); x.setLineDash([]);
+        x.fillStyle = col; x.beginPath(); x.arc(cx, cy, r * 0.55, 0, 7); x.fill(); x.lineWidth = 1;
+      };
+      setInterval(() => {
+        const t = window.__t;
+        x.fillStyle = '#121418'; x.fillRect(0, 0, 1280, 800);
+        const gr = x.createRadialGradient(640, 360, 40, 640, 380, 560); gr.addColorStop(0, C.felt[0]); gr.addColorStop(1, C.felt[1]);
+        x.fillStyle = gr; x.beginPath();
+        if (C.shape === 'oval') x.ellipse(640, 380, 540, 280, 0, 0, 7); else x.roundRect(110, 110, 1060, 540, 40);
+        x.fill();
+        x.save(); x.clip(); x.drawImage(grain, 0, 0); x.restore();
+        // rebord de la table
+        x.strokeStyle = '#3a2a1a'; x.lineWidth = 14; x.beginPath();
+        if (C.shape === 'oval') x.ellipse(640, 380, 547, 287, 0, 0, 7); else x.roundRect(103, 103, 1074, 554, 46);
+        x.stroke(); x.lineWidth = 1;
+        x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
+        x.fillText((C.lang === 'en' ? 'Blinds ' : 'Blindes ') + t.bb / 2 + '/' + t.bb, 40, 40);
+        x.fillText((C.lang === 'en' ? 'Pot: ' : 'Pot : ') + t.pot, 580, 470);
+        SEATS.forEach(([sx, sy], i) => {
+          if (t.backs[i]) [sx, sx + 36].forEach(bx0 => { x.fillStyle = '#9c1c2a'; x.fillRect(bx0, sy, 32, 46); x.strokeStyle = '#e8d8d8'; x.strokeRect(bx0 + 2, sy + 2, 28, 42); });
+          x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText(['Dana', 'Dodo', 'Eddy', 'Ada', 'Lou', 'Doris', 'Bob', 'Didi'][i], sx + 8, sy - 8);
+          x.fillStyle = '#20242c'; x.fillRect(sx - 6, sy + 50, 82, 22); x.fillStyle = '#f0d070'; x.font = 'bold 15px sans-serif'; x.fillText(String(1180 + 135 * i), sx + 8, sy + 66);
+        });
+        // mises : petite pile de jetons et montant
+        if (C.chips) Object.entries(t.bets || {}).forEach(([k, v]) => {
+          const [cx, cy] = BETS[+k], s = sc(cy), cols = ['#c0392b', '#2350d8', '#1d8a3a', '#222', '#f4f4f4'];
+          for (let j = 0; j < 3; j++) chip(cx, cy - j * 3 * s, 10 * s, cols[(+k + j) % cols.length]);
+          x.fillStyle = '#fff'; x.font = Math.round(14 * s) + 'px sans-serif'; x.fillText(String(v), cx + 14 * s, cy + 5 * s);
+        });
+        // bouton du donneur, plus petit au fond de la table
+        { const [bx, by] = BTNS[t.btn], s = sc(by), r = 13 * s;
+          if (C.dealer === 'grey') { x.fillStyle = 'rgba(205,215,210,0.62)'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.fillStyle = '#1a2a22'; }
+          else if (C.dealer === 'red') { x.fillStyle = '#c8202a'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.fillStyle = '#fff'; }
+          else { x.fillStyle = '#f4f4f4'; x.beginPath(); x.arc(bx, by, r, 0, 7); x.fill(); x.strokeStyle = '#999'; x.stroke(); x.fillStyle = '#000'; }
+          x.font = 'bold ' + Math.round(15 * s) + 'px sans-serif'; x.textAlign = 'center'; x.fillText('D', bx, by + 5 * s); x.textAlign = 'left'; }
+        t.board.forEach((s, i) => card(s, 460 + 74 * i, 330));
+        if (t.hero) [0, 1].forEach(i => {
+          const X = 572 + 72 * i, Y = 555 - (C.raise && t.myTurn ? 12 : 0), pr = C.anim && t.dealAt ? (performance.now() - t.dealAt - i * 250) / 900 : 1;
+          if (pr >= 1) return card(t.hero[i], X, Y, t.heroDim);
+          if (pr < 0) return;
+          // distribution : la carte part du centre de dos, grandit en venant vers toi, puis se retourne
+          const m = Math.min(1, pr / 0.6), cx = 640 + (X + 32 - 640) * m, cy = 300 + (Y + 46 - 300) * m, k = 0.5 + 0.5 * m;
+          const fl = pr < 0.6 ? 1 : Math.cos((pr - 0.6) / 0.4 * Math.PI), face = fl < 0;
+          x.save(); x.translate(cx, cy); x.scale(k * Math.max(0.05, Math.abs(fl)), k); x.translate(-32, -46);
+          if (face) card(t.hero[i], 0, 0); else { x.fillStyle = '#9c1c2a'; x.beginPath(); x.roundRect(0, 0, 64, 92, 6); x.fill(); x.strokeStyle = '#e8d8d8'; x.lineWidth = 3; x.strokeRect(5, 5, 54, 82); x.lineWidth = 1; }
+          x.restore();
+        });
+        x.fillStyle = '#fff'; x.font = 'bold 18px sans-serif'; x.fillText(String(t.stack), 600, 675);
+        x.fillStyle = '#2350d8'; x.fillRect(540, 700, 220, 50); x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif';
+        x.fillText(t.call ? (C.lang === 'en' ? 'Call ' : 'Suivre ') + t.call : (C.lang === 'en' ? 'Check' : 'Parole'), 575, 732);
+      }, 100);
+      return c.captureStream(10);
+    };
+  }, C);
+  await p.goto('file://' + path.resolve(__dirname, '..', 'index.html') + '#outils'); await p.waitForTimeout(400);
+  await p.click('.scr-manage summary'); await p.click('[data-s=pnew]'); await p.waitForTimeout(200);
+  await p.click('[data-s=start]'); await p.waitForTimeout(1200);
+  await p.click('[data-z=detect]');
+  const tDet = Date.now();
+  while (Date.now() - tDet < 9000) { await p.waitForTimeout(250); if (/détectée|Je ne trouve|échoué/.test(await p.textContent('.scr-msg'))) break; }
+  console.log('[' + NAME + '] détection :', (await p.textContent('.scr-msg')).slice(0, 200));
+  if (process.env.TF_OUT) await p.locator('.scr-view').screenshot({ path: path.join(process.env.TF_OUT, 'session-' + NAME + '.png') });
+  const FR = { s: 'pique', h: 'cœur', d: 'carreau', c: 'trèfle' }, RK = { A: 'As', K: 'Roi', Q: 'Dame', J: 'Valet', T: '10' };
+  const label = s => (RK[s[0]] || s[0]) + ' de ' + FR[s[1]];
+  const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slot')].map(e => { const c = e.querySelector('.pc'); return c ? c.getAttribute('aria-label') : null; }), tags: ((document.querySelector('[data-t=pos]') || {}).textContent || '') }));
+  const id = s => '23456789TJQKA'.indexOf(s[0]) * 4 + 'shdc'.indexOf(s[1]);
+  const POS = { 0: 'Bouton', 1: 'SB', 2: 'BB' };
+  const n = C.seats + 1, effPos = b => ['BB', 'SB', 'Bouton', 'Cutoff', 'Hijack', 'UTG'][Math.min(5, b)];
+  const want = btnSeat => { const k = (n - btnSeat) % n; return k < 3 ? POS[k] : effPos(n - 1 - k + 3); };
+  const tally = { ok: 0, q: 0, bad: 0, posOk: 0, posBad: 0, posNone: 0, ghost: 0 };
+  // réponse à une question ouverte, comme le ferait le joueur
+  const answer = async () => {
+    let asked = 0;
+    for (let k = 0; k < 3; k++) {
+      if (await p.locator('.scr-teach').isHidden()) break;
+      const at = +(await p.getAttribute('.scr-teach', 'data-at')), t = await p.evaluate(() => window.__t);
+      const cs = at < 2 ? (t.hero || [])[at] : t.board[at - 2]; if (!cs) break;
+      await p.click('.live-picker [data-c="' + id(cs) + '"]'); asked++; await p.waitForTimeout(1500);
+    }
+    return asked;
+  };
+  const judge = (got, truth, what) => {
+    const g = got.slice(0, truth.length);
+    const res = truth.map((s, i) => !g[i] ? 'q' : g[i] === label(s) ? 'ok' : 'bad');
+    res.forEach(r => tally[r]++);
+    return what + ' ' + truth.map((s, i) => res[i] === 'ok' ? s : res[i] === 'q' ? s + '?' : s + '✗(' + g[i] + ')').join(' ');
+  };
+  let btnSeat = 1; // 0 = toi, 1..n-1 = sièges dans le sens des aiguilles d'une montre
+  for (let h = 0; h < HANDS; h++) {
+    const hero = DECK[h % DECK.length], flop = FLOP[h % FLOP.length], fold = h % 3 === 2 ? 'dim' : h % 3 === 1 ? 'gone' : null;
+    const bIdx = btnSeat === 0 ? n - 1 : btnSeat - 1;
+    if (h > 0) {
+      // entre deux mains : tout est ramassé
+      await p.evaluate(() => Object.assign(window.__t, { hero: null, board: [], bets: {}, backs: window.__t.backs.map(() => 0), heroDim: false }));
+      await p.waitForTimeout(1500);
+    }
+    // nouvelle main : blindes posées devant SB et BB
+    const sbI = (btnSeat + 1) % n, bbI = (btnSeat + 2) % n, bi = s => (s === 0 ? n - 1 : s - 1);
+    await p.evaluate(([hero, bIdx, sb, bb]) => Object.assign(window.__t, { hero, board: [], pot: 30, call: 20, btn: bIdx, backs: window.__t.backs.map(() => 1), bets: { [sb]: 10, [bb]: 20 }, heroDim: false, dealAt: performance.now(), myTurn: false }), [hero, bIdx, bi(sbI), bi(bbI)]);
+    // c'est à toi de parler un peu plus tard : sur certaines tables, tes cartes se soulèvent
+    await p.waitForTimeout(2500); await p.evaluate(() => { window.__t.myTurn = true; });
+    await p.waitForTimeout(4500);
+    let s = await st(); const q1 = await answer(); if (q1) s = await st();
+    const pre = judge(s.cards, hero, 'préflop'), wp = want(btnSeat), gp = (/lue : (.*)\)/.exec(s.tags) || [])[1];
+    if (!gp) tally.posNone++; else if (gp === wp || (wp === 'SB' && gp === 'SB') || (wp === 'BB' && gp === 'BB')) tally.posOk++; else tally.posBad++;
+    // flop : deux adversaires se couchent
+    await p.evaluate(flop => { const t = window.__t; t.myTurn = false; t.board = flop; t.pot = 90; t.call = 40; t.bets = {}; t.backs = t.backs.map((v, i) => (i % 3 === 1 ? 0 : v)); }, flop);
+    await p.waitForTimeout(6000);
+    let s2 = await st(); const q2 = await answer(); if (q2) s2 = await st();
+    const fl = judge(s2.cards, hero.concat(flop), 'flop');
+    // tu te couches : cartes retirées ou assombries
+    let gh = '';
+    if (fold) {
+      await p.evaluate(fold => { const t = window.__t; if (fold === 'gone') t.hero = null; else t.heroDim = true; }, fold);
+      for (let k = 0; k < 3; k++) { await p.waitForTimeout(1000); const c = (await st()).cards.slice(0, 2).filter(Boolean); if (c.some(l => !hero.map(label).includes(l))) gh = c.join('/'); }
+      if (gh) tally.ghost++;
+    }
+    console.log('   main ' + (h + 1) + ' | bouton ' + (btnSeat === 0 ? 'toi' : 'siège ' + btnSeat) + ' | position ' + (gp || '—') + (gp === wp ? '' : ' (attendu ' + wp + ')') + ' | ' + pre + ' | ' + fl + (fold ? ' | couché (' + fold + ')' + (gh ? ' → cartes fantômes ' + gh : '') : ''));
+    btnSeat = (btnSeat + 1) % n; // le bouton passe au joueur suivant, dans le sens des aiguilles d'une montre
+  }
+  if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
+  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+  await b.close();
+})();
