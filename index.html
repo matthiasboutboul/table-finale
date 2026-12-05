@@ -4506,7 +4506,14 @@ function mountScreenReader(host, api) {
     if (s === 'start') start();
     else if (s === 'stop') stop();
     else if (s === 'diag') diagnostic();
-    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées.')) { p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; save(); skip.clear(); if (teach) endTeach(); info(); }
+    else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées (pour les replacer, relance « Détecter la table »).')) {
+      p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; save();
+      // aussi la mémoire de la lecture en cours : sinon une carte déjà lue sur une image identique revient telle quelle
+      autoDone.clear(); autoFail.clear(); failAt.clear(); lastSym.clear(); symGen++; skip.clear();
+      seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }; ocrCache = {}; lastSig = ''; dealt = new Set(); handKey = '';
+      if (teach) endTeach();
+      autoNote = ' Tout ce qui avait été appris est oublié : les cartes sont relues depuis zéro.'; info();
+    }
     else if (s === 'none' && teach) { learnCard(-1, teach.smp); endTeach(); info(); }
     
     else if ((s === 'seatin' || s === 'seatout') && teach) {
