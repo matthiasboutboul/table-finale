@@ -86,8 +86,10 @@ const MODE = process.argv[2] || 'overlap';
     await p.waitForTimeout(6000);
     const s = await st();
     const want = h.map(c => ({ A: 'As', K: 'Roi', Q: 'Dame', J: 'Valet', T: '10' }[c[0]] || c[0]) + ' de ' + { s: 'pique', h: 'cœur', d: 'carreau', c: 'trèfle' }[c[1]]).join(', ');
-    const good = s.cards === want; if (good) ok++;
-    console.log('  main', h.join(' '), mv && mv[0] ? '(cartes déplacées)' : '', 'décalage', sh, '→', s.cards || '(rien)', good ? 'OK' : 'ATTENDU ' + want, s.q ? '| question' : '');
+    // (cartes déplacées après coup : les zones de tes cartes ne les suivent pas — rien de lu, jamais une carte fausse)
+    const kept = MODE === 'move' && mv && mv[0] && !s.cards;
+    const good = s.cards === want || kept; if (good) ok++;
+    console.log('  main', h.join(' '), mv && mv[0] ? '(cartes déplacées)' : '', 'décalage', sh, '→', s.cards || '(rien)', kept ? 'OK (zones gardées)' : good ? 'OK' : 'ATTENDU ' + want, s.q ? '| question' : '');
   }
   console.log('[' + MODE + '] ' + ok + '/5 mains lues correctement | erreurs JS :', errs.length);
   const dbg = await p.evaluate(() => window.__tfDebug.filter(d => d.why !== 'ok').slice(0, 8));

@@ -2722,11 +2722,12 @@ function mountScreenReader(host, api) {
     }));
     return out;
   }
-  // suivi de tes cartes : à chaque main, on les recherche dans le bas de la table et on recale les zones 1 et 2
+  // tes cartes pas encore vues à la détection : on les cherche dans le bas de la table pour placer les zones 1 et 2.
+  // Une fois placées, ces zones ne bougent plus toutes seules (seuls le bouton et les blindes sont suivis à chaque main)
   let heroSeen = null;
   function trackHero(L) {
     const a = preset();
-    if (!a || a.kind === 'pm' || a.heroManual || !video.videoWidth) return false;
+    if (!a || a.kind === 'pm' || a.heroManual || !video.videoWidth || (a.cards[0] && a.cards[1])) return false;
     const vw = video.videoWidth, vh = video.videoHeight, f = { left: L.left, right: L.right, top: L.top, bottom: L.bottom }, fh = L.bottom - L.top;
     const boardBoxes = P().cards.slice(2).filter(Boolean).map(z => [z[0] * vw, z[1] * vh, (z[0] + z[2]) * vw, (z[1] + z[3]) * vh]);
     const below = boardBoxes.length ? Math.max.apply(null, boardBoxes.map(b => b[3])) : L.top + fh * 0.45;
@@ -4360,7 +4361,7 @@ function mountScreenReader(host, api) {
       const L = applyPreset();
       if (!L) { if (layout !== false) { layout = false; info(); } return; }
       const first = !layout; layout = L; if (first) info();
-      if (trackHero(L)) { lastSig = ''; detectMsg = ''; autoNote = ' Tes cartes ont été repérées à un nouvel endroit : zones 1 et 2 recalées.'; layout = null; info(); return; }
+      if (trackHero(L)) { lastSig = ''; detectMsg = ''; autoNote = ' Tes cartes ont été repérées : zones 1 et 2 placées.'; layout = null; info(); return; }
       const a = preset();
       if (a.kind !== 'pm' && a.cards[0] && !a.cards[2] && detectBoard(L)) { detectMsg = 'Tableau repéré : les cartes du flop, du turn et de la river seront lues à cet endroit.'; info(); }
       if (a.kind !== 'pm' && tick % 20 === 11 && scanSeats(L)) { lastSig = ''; detectMsg = 'Un joueur de plus à la table : sa place est ajoutée.'; layout = null; info(); return; }
