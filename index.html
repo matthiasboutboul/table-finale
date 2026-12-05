@@ -2033,6 +2033,15 @@ const SCR_PRESETS = {
   }
 };
 const scrPM = () => JSON.parse(JSON.stringify(SCR_PRESETS['poker-master']));
+// zones toutes prêtes selon le site choisi : seul Poker Master (jeu contre l'ordinateur) en a ; ailleurs, la table est
+// détectée. Un site qui n'est pas Poker Master perd ces zones ; le site Poker Master les reçoit s'il n'a pas les siennes
+const SCR_PM_SITE = 'Poker Master';
+const scrIsPM = name => /poker\s*-?\s*master/i.test(String(name || ''));
+function scrFitSite(name, q) {
+  if (!scrIsPM(name)) { if (q.auto && q.auto.kind === 'pm') q.auto = null; }
+  else if (!q.auto && (q.cards || []).length < 7) q.auto = scrPM();
+  return q;
+}
 function hsv(r, g, b) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
   let h = 0;
@@ -2239,9 +2248,9 @@ function scrLoad() {
   Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; if (q.preset === 'poker-master' && !q.auto) q.auto = scrPM(); delete q.preset; });
   // images de cartes de l'ancien format (12×16) : abandonnées, elles se réapprennent seules par lecture directe
   Object.keys(m.profiles).forEach(k => { const q = m.profiles[k]; q.tpl = (q.tpl || []).filter(t => t.q && t.q.length === 912 && t.qd); });
-  const hop = m.profiles['HOP Poker'];
-  if (!hop) m.profiles['HOP Poker'] = Object.assign(scrBlank(), { auto: scrPM() });
-  else if (!hop.auto && !hop.noPreset && hop.cards.length < 7) hop.auto = scrPM();
+  if (!m.profiles['HOP Poker']) m.profiles['HOP Poker'] = scrBlank();
+  if (!Object.keys(m.profiles).some(scrIsPM)) m.profiles[SCR_PM_SITE] = scrBlank();
+  Object.keys(m.profiles).forEach(k => scrFitSite(k, m.profiles[k]));
   if (!m.profiles[m.cur]) m.cur = Object.keys(m.profiles)[0];
   return m;
 }
@@ -2330,7 +2339,6 @@ function mountScreenReader(host, api) {
     const ok = b => (b ? ' ✓' : '');
     zonesBox.innerHTML =
       '<button class="chip end" data-z="detect">Détecter la table</button>' +
-      '<button class="chip' + (p.auto && p.auto.kind === 'pm' ? ' on' : '') + '" data-z="auto">Zones Poker Master' + ok(p.auto && p.auto.kind === 'pm') + '</button>' +
       '<button class="chip' + on('cards') + '" data-z="cards">Cartes' + ok(p.cards.filter(Boolean).length === 7) + '</button>' +
       AMT_KEYS.map(k => '<button class="chip' + (calib && calib.kind === 'amt' && calib.key === k ? ' on' : '') + '" data-z="amt" data-k="' + k + '">' + AMT_FR[k] + ok(p.amt[k]) + '</button>').join('') +
       '<button class="chip' + on('seat') + '" data-z="seat">Sièges adverses' + (p.seats.length ? ' (' + p.seats.length + ')' : '') + '</button>' +
@@ -2348,7 +2356,7 @@ function mountScreenReader(host, api) {
       else msg.innerHTML = '<b>Bouton du donneur :</b> trace un rectangle serré autour du jeton « D » tel qu\'il est affiché maintenant.';
     } else if (preset() && layout === false) msg.textContent = 'Je ne trouve pas la table verte. Partage la fenêtre ou l\'onglet où la table ' + preset().label + ' est affichée en entier.';
     else if (preset() && !layout) msg.textContent = 'Recherche de la table…';
-    else if (!preset() && p.cards.length < 7) msg.textContent = 'Pendant une main où tout le monde a ses cartes, clique sur « Détecter la table » : l\'outil trouve tout seul où sont les cartes, les montants et les joueurs. Tu peux aussi placer les zones toi-même.';
+    else if (!preset() && p.cards.length < 7) msg.textContent = 'Pendant une main où tout le monde a ses cartes, clique sur « Détecter la table » : l\'outil trouve tout seul où sont les cartes, les montants et les joueurs. Tu peux aussi placer les zones toi-même. (Sur Poker Master, choisis le site « Poker Master » : ses zones sont déjà placées.)';
     else {
       const nc = new Set(p.tpl.filter(t => t.c >= 0).map(t => t.c)).size;
       const extra = [];
@@ -3263,7 +3271,7 @@ function mountScreenReader(host, api) {
       if (sbB || bbB) found.push(sbB && bbB ? 'petite et grosse blinde' : sbB ? 'petite blinde' : 'grosse blinde');
       const p = P();
       p.auto = { kind: 'gen', label: 'détectée', H: 1000, hue, heroManual: false, cards: (hero ? hero.map(b => U.apply(null, b)) : [null, null]).concat(board ? board.map(b => U.apply(null, b)) : [null, null, null, null, null]), amt, head, seats: seats.map(sg => U(sg.x0 - (sg.x1 - sg.x0) * 0.1, sg.y0 - (sg.y1 - sg.y0) * 0.1, (sg.x1 - sg.x0) * 1.2, (sg.y1 - sg.y0) * 1.2)), back, felt: feltCol, btn, sbB, bbB };
-      p.seatIn = []; p.seatOut = {}; p.noPreset = true;
+      p.seatIn = []; p.seatOut = {};
       layout = null; lastSig = ''; skip.clear(); save();
       const miss = [];
       if (!amt.pot) miss.push('le pot');
@@ -4472,7 +4480,7 @@ function mountScreenReader(host, api) {
       if (!j || j.format !== 'table-finale-profil' || !j.data) throw new Error('format');
       let name = String(j.name || 'Site importé').slice(0, 40), k = 2;
       while (mem.profiles[name]) name = String(j.name || 'Site importé').slice(0, 36) + ' (' + k++ + ')';
-      mem.profiles[name] = Object.assign(scrBlank(), j.data);
+      mem.profiles[name] = scrFitSite(name, Object.assign(scrBlank(), j.data));
       switchProfile(name);
     }).catch(() => alert('Ce fichier n\'est pas un profil Table Finale.'));
     fileIn.value = '';
@@ -4484,10 +4492,6 @@ function mountScreenReader(host, api) {
       if (teach) endTeach();
       detectMsg = '';
       if (z === 'detect') { detectTable(); return; }
-      if (z === 'auto') {
-        if (p.auto && p.auto.kind === 'pm') { p.auto = null; p.noPreset = true; } else { p.auto = scrPM(); p.noPreset = false; calib = null; }
-        layout = null; lastSig = ''; save(); info(); return;
-      }
       if (z === 'done') finishCalib();
       else if (z === 'cards') { if (p.auto) { if (!layout) return; p.auto.cards = [null, null, null, null, null, null, null]; } else p.cards = []; calib = { kind: 'cards', i: 0 }; info(); }
       else if (z === 'amt') { calib = { kind: 'amt', key: zb.dataset.k }; info(); }
@@ -4512,11 +4516,11 @@ function mountScreenReader(host, api) {
     } else if (s === 'pnew') {
       const n = (prompt('Nom du site ?') || '').trim().slice(0, 40);
       if (!n) return; if (mem.profiles[n]) { switchProfile(n); return; }
-      mem.profiles[n] = scrBlank(); switchProfile(n);
+      mem.profiles[n] = scrFitSite(n, scrBlank()); switchProfile(n);
     } else if (s === 'pren') {
       const n = (prompt('Nouveau nom pour « ' + mem.cur + ' » ?', mem.cur) || '').trim().slice(0, 40);
       if (!n || n === mem.cur || mem.profiles[n]) return;
-      mem.profiles[n] = mem.profiles[mem.cur]; delete mem.profiles[mem.cur]; switchProfile(n);
+      mem.profiles[n] = scrFitSite(n, mem.profiles[mem.cur]); delete mem.profiles[mem.cur]; switchProfile(n);
     } else if (s === 'pdel') {
       if (Object.keys(mem.profiles).length < 2) { alert('Garde au moins un profil.'); return; }
       if (!confirm('Supprimer le profil « ' + mem.cur + ' » ?')) return;

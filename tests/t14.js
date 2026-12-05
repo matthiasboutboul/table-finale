@@ -35,6 +35,7 @@ const NM = SP + 'ocr/node_modules/';
   }, ref);
   await p.addInitScript(() => { window.__tfDebug = []; }); await p.goto('file://' + require('path').resolve(__dirname, '..', 'index.html') + '#outils'); await p.waitForTimeout(400);
   console.log('profil:', await p.$eval('.scr-sel', s => s.value));
+  await p.selectOption('.scr-sel', 'Poker Master'); // table Poker Master : ses zones toutes prêtes
   await p.click('[data-s=start]'); await p.waitForTimeout(1500);
   console.log('msg:', await p.textContent('.scr-msg'));
   const state = () => p.evaluate(() => ({
