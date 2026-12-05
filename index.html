@@ -2218,6 +2218,8 @@ function ocrWorker(slot) {
 }
 // corrige les confusions courantes dans les groupes qui contiennent des chiffres (O→0, l→1…)
 function ocrText(t) {
+  // mot collé au montant (« Call1 », « Pot:12 ») : détaché d'abord, sinon ses « l » deviendraient des 1 (« Ca111 »)
+  t = String(t || '').replace(/(^|[^A-Za-z])(call|bet|raise|pot|total|payer|suivre|miser?|relancer|stack|tapis)(\W?)(?=[\d$€£])/gi, '$1$2$3 ');
   return String(t || '').trim().split(/\s+/).map(w => {
     if (!/\d/.test(w)) return w;
     // montant en BB collé : « 1,58B » ou « 1,588 » pour « 1,5 BB » (le premier B lu comme un 8)
@@ -2474,7 +2476,8 @@ function mountScreenReader(host, api) {
     if (pitch > w * 1.7) pitch /= Math.round(pitch / (w * 1.12));
     const idx = best.map(c => Math.round((c.x0 - best[0].x0) / pitch)), span = idx[idx.length - 1];
     if (span > 4 || best.some((c, i) => Math.abs(c.x0 - best[0].x0 - idx[i] * pitch) > pitch * 0.25)) return null;
-    if (span > 0) pitch = (best[best.length - 1].x0 - best[0].x0) / span;
+    if (span > best.length - 1) pitch = (best[best.length - 1].x0 - best[0].x0) / span;
+    else if (span > 0) { const st = best.slice(1).map((c, i) => c.x0 - best[i].x0).sort((a, b) => a - b); pitch = st[(st.length - 1) >> 1]; }
     // la première carte vue n'est pas forcément la première du tableau : le tableau est à peu près centré sur le tapis
     const cxF = (f.left + f.right) / 2, off = k => Math.abs(best[0].x0 + (2 - k) * pitch + w / 2 - cxF);
     let k0 = 0;
@@ -3499,9 +3502,9 @@ function mountScreenReader(host, api) {
       if ((k === 'call' || k === 'stack') && v != null && v > 0) {
         const again = async H => { const q = ocrPrep(p.amt[k], H); if (q.empty) return null; const rr = (await w.recognize(q.c)).data.text, tt = fixDigits(ocrText(rr)); return { rr, tt, v: parseAmount(tt) }; };
         const b = await again(64);
-        if (b && b.v != null && b.v !== v) {
+        if (b && b.v != null && b.v !== v && !odd(b.rr)) {
           const c = await again(84);
-          if (c && c.v === b.v) { raw = b.rr; t = b.tt; v = b.v; }
+          if (c && c.v === b.v && !odd(c.rr)) { raw = b.rr; t = b.tt; v = b.v; }
         }
       }
       // tapis qui change d'un coup par rapport à la dernière lecture : relu en plus grand, on garde la relecture si elle
