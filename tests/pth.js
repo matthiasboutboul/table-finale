@@ -43,6 +43,7 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
     const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && !/pth\.local/.test(m.text()) && errs.push(m.text()));
     await p.addInitScript(([W, H, sc, dbg]) => {
       window.__img = null;
+      window.__tfProbe = {};
       if (dbg) window.__tfDebug = [];
       window.__show = src => new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { window.__img = im; res(true); }; im.onerror = () => res(false); im.src = src; });
       navigator.mediaDevices.getDisplayMedia = async () => {
@@ -72,7 +73,7 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
       inp: Object.fromEntries(['pot', 'call', 'stack', 'bb'].map(f => [f, (document.querySelector('.live [data-f=' + f + ']') || {}).value])),
       pos: ((document.querySelector('[data-t=pos]') || {}).textContent || '').replace(/[()]|lue : /g, '').trim()
     }));
-    const tally = { dec: 0, ok: 0, q: 0, bad: 0, ghost: 0, posOk: 0, posBad: 0, posNone: 0, potOk: 0, potTot: 0, potBad: 0, potNone: 0, callOk: 0, callBad: 0, callNone: 0, stackOk: 0, stackBad: 0, stackNone: 0, asked: 0, seatQ: 0, other: 0 };
+    const tally = { dec: 0, ok: 0, q: 0, bad: 0, ghost: 0, posOk: 0, posBad: 0, posNone: 0, potOk: 0, potTot: 0, potBad: 0, potNone: 0, callOk: 0, callBad: 0, callNone: 0, stackOk: 0, stackBad: 0, stackNone: 0, oppOk: 0, oppBad: 0, oppNone: 0, bbOk: 0, bbBad: 0, effOk: 0, effBad: 0, sitOk: 0, sitBad: 0, sitNone: 0, vposOk: 0, vposBad: 0, vposNone: 0, asked: 0, seatQ: 0, other: 0 };
     let detected = false, det = '';
     const answer = async truth => {
       for (let k = 0; k < 4; k++) {
@@ -103,6 +104,31 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
       while (Date.now() - t0 < HOLD) { await p.waitForTimeout(400); if (d && d.truth) await answer(d.truth); }
       if (!d || !d.truth) continue;
       const tr = d.truth, s = await st(); tally.dec++;
+      const pr = await p.evaluate(() => ({ adv: window.__tfProbe || {}, opps: window.__tfOpps || null }));
+      // tapis des adversaires encore en jeu (sans regarder quelle place est laquelle), tapis effectif, situation préflop
+      let oppTxt = '';
+      if (tr.opp) {
+        const want = tr.opp.filter(o => o.in).map(o => o.stack), got = (pr.opps || []).filter(q => q.in === 1 && q.s != null).map(q => q.s), left = got.slice();
+        let ok = 0; want.forEach(v => { const k = left.indexOf(v); if (k >= 0) { ok++; left.splice(k, 1); } });
+        const bad = Math.min(want.length - ok, left.length);
+        tally.oppOk += ok; tally.oppBad += bad; tally.oppNone += want.length - ok - bad;
+        const effGot = pr.adv.eff != null ? pr.adv.eff : num(s.inp.stack);
+        if (num(s.inp.bb) === tr.bb) tally.bbOk++; else tally.bbBad++;
+        const bbTxt = num(s.inp.bb) === tr.bb ? '' : ' | grosse blinde ' + s.inp.bb + ' (attendu ' + tr.bb + ')';
+        if (effGot === tr.eff) tally.effOk++; else tally.effBad++;
+        oppTxt = ' | adversaires ' + got.join('/') + (ok === want.length && !left.length ? '' : ' (attendu ' + want.join('/') + ')') + ' | effectif ' + effGot + (effGot === tr.eff ? '' : ' (attendu ' + tr.eff + ')') + bbTxt;
+        if (tr.street === 0 && tr.sit && tr.n > 2) {
+          const sg = pr.adv.sit || null;
+          if (!sg) tally.sitNone++; else if (sg === tr.sit) tally.sitOk++; else tally.sitBad++;
+          oppTxt += ' | situation ' + (sg || '—') + (sg === tr.sit ? '' : ' (attendu ' + tr.sit + ')');
+          if (process.env.TF_OPPS) oppTxt += ' [' + (pr.opps || []).map(q => (q.in === 1 ? '+' : q.in === 0 ? '-' : '?') + (q.a || '') + '@' + (q.p || '?') + (q.f ? '' : '*')).join(' ') + ']';
+          if (tr.vpos && /open|shove|3bet/.test(tr.sit)) {
+            const vg = pr.adv.vpos || null;
+            if (!vg) tally.vposNone++; else if (vg === tr.vpos) tally.vposOk++; else tally.vposBad++;
+            oppTxt += ' | relanceur ' + (vg || '—') + (vg === tr.vpos ? '' : ' (attendu ' + tr.vpos + ')');
+          }
+        }
+      }
       // tes deux cartes, dans n'importe quel ordre
       const hc = s.cards[0] === label(tr.cards[1]) && s.cards[1] === label(tr.cards[0]) ? [tr.cards[1], tr.cards[0]] : tr.cards;
       const want = hc.concat(tr.board), got = s.cards.slice(0, 7);
@@ -122,7 +148,7 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
         if (dl) await dl.saveAs(path.join(process.env.TF_OUT || SP, 'diag-pth-' + name + '-' + fr.f.replace('.jpg', '.png')));
       }
       lines.push((bad ? '  ✗ ' : '    ') + fr.f + ' main ' + fr.hand + ' ' + ['préflop', 'flop', 'turn', 'river'][tr.street] + ' | ' + cardTxt + (ghosts.length ? ' | fantômes ' + ghosts.join('/') : '') +
-        ' | position ' + (gp || '—') + (gp === wp ? '' : ' (attendu ' + wp + ')') + ' | pot ' + pot + (pot === tr.pot ? '' : ' (attendu ' + tr.pot + ')') + ' | à payer ' + call + (call === tr.call ? '' : ' (attendu ' + tr.call + ')') + ' | tapis ' + stack + (stack === tr.stack ? '' : ' (attendu ' + tr.stack + ')'));
+        ' | position ' + (gp || '—') + (gp === wp ? '' : ' (attendu ' + wp + ')') + ' | pot ' + pot + (pot === tr.pot ? '' : ' (attendu ' + tr.pot + ')') + ' | à payer ' + call + (call === tr.call ? '' : ' (attendu ' + tr.call + ')') + ' | tapis ' + stack + (stack === tr.stack ? '' : ' (attendu ' + tr.stack + ')') + oppTxt);
     }
     if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
     const c = T.cfg, st2 = c.style || {};
@@ -133,12 +159,14 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
       ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone +
       ' | pot juste ' + tally.potOk + ', sans les mises ' + tally.potTot + ', faux ' + tally.potBad + ', absent ' + tally.potNone +
       ' | à payer juste ' + tally.callOk + ', faux ' + tally.callBad + ', absent ' + tally.callNone +
-      ' | tapis juste ' + tally.stackOk + ', faux ' + tally.stackBad + ', absent ' + tally.stackNone + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+      ' | tapis juste ' + tally.stackOk + ', faux ' + tally.stackBad + ', absent ' + tally.stackNone +
+      ' | tapis adverses juste ' + tally.oppOk + ', faux ' + tally.oppBad + ', absent ' + tally.oppNone + ' | tapis effectif juste ' + tally.effOk + ', faux ' + tally.effBad + ' | grosse blinde juste ' + tally.bbOk + ', fausse ' + tally.bbBad +
+      ' | situation juste ' + tally.sitOk + ', fausse ' + tally.sitBad + ', absente ' + tally.sitNone + ' | relanceur juste ' + tally.vposOk + ', faux ' + tally.vposBad + ', absent ' + tally.vposNone + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
     all.push([name, tally]);
     await ctx.close();
   }
   const S = k => all.reduce((a, [, t]) => a + t[k], 0);
   console.log('bilan total : ' + all.length + ' sessions, décisions ' + S('dec') + ' | cartes justes ' + S('ok') + ', manquantes ' + S('q') + ', FAUSSES ' + S('bad') + ', fantômes ' + S('ghost') + ' | questions ' + S('asked') +
-    ' | position ' + S('posOk') + '/' + S('posBad') + '/' + S('posNone') + ' | pot ' + S('potOk') + '/' + S('potTot') + '/' + S('potBad') + '/' + S('potNone') + ' | à payer ' + S('callOk') + '/' + S('callBad') + '/' + S('callNone') + ' | tapis ' + S('stackOk') + '/' + S('stackBad') + '/' + S('stackNone') + ' (juste/faux/absent)');
+    ' | position ' + S('posOk') + '/' + S('posBad') + '/' + S('posNone') + ' | pot ' + S('potOk') + '/' + S('potTot') + '/' + S('potBad') + '/' + S('potNone') + ' | à payer ' + S('callOk') + '/' + S('callBad') + '/' + S('callNone') + ' | tapis ' + S('stackOk') + '/' + S('stackBad') + '/' + S('stackNone') + ' | tapis adverses ' + S('oppOk') + '/' + S('oppBad') + '/' + S('oppNone') + ' | effectif ' + S('effOk') + '/' + S('effBad') + ' | grosse blinde ' + S('bbOk') + '/' + S('bbBad') + ' | situation ' + S('sitOk') + '/' + S('sitBad') + '/' + S('sitNone') + ' | relanceur ' + S('vposOk') + '/' + S('vposBad') + '/' + S('vposNone') + ' (juste/faux/absent)');
   await b.close();
 })();
