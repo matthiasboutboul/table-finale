@@ -35,6 +35,8 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
   const p = await ctx.newPage();
   const errs = []; p.on('pageerror', e => errs.push(e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 3).join(' ').replace(/\s+/g, ' ').slice(0, 160)));
   p.on('dialog', d => d.accept('Session ' + NAME));
+  // TF_NOBACK : table sans couleur de dos connue (sièges entourés à la main), les questions « a-t-il des cartes ? » sont posées
+  if (process.env.TF_NOBACK) await p.addInitScript(() => { window.__tfNoBack = 1; });
   await p.addInitScript(C => {
     window.__tfDebug = [];
     window.__t = { hero: ['Js', '9h'], board: [], pot: 30, call: 20, stack: 1460, bb: 20, btn: 1, backs: [], bets: {}, heroDim: false };
@@ -87,7 +89,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
         BETS.push([Math.round(640 + 330 * Math.cos(a) - 30 * Math.sin(a)), Math.round(380 + 135 * Math.sin(a))]);
       }
       BTNS.push([745, 610]); BETS.push([560, 520]);
-      window.__t.backs = SEATS.map((_, i) => (i === C.away ? 0 : 1)); window.__t.heroBtn = N; window.__t.nSeats = N;
+      window.__t.backs = SEATS.map((_, i) => (i === C.away ? 0 : 1)); window.__t.heroBtn = N; window.__t.nSeats = N; window.__t.seatsPx = SEATS;
       // perspective : 1 en bas de la table, C.persp au fond
       const sc = y => C.persp + (1 - C.persp) * Math.max(0, Math.min(1, (y - 140) / 470));
       const chip = (cx, cy, r, col) => {
@@ -160,7 +162,7 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
   if (process.env.TF_OUT) await p.locator('.scr-view').screenshot({ path: path.join(process.env.TF_OUT, 'session-' + NAME + '.png') });
   const FR = { s: 'pique', h: 'cœur', d: 'carreau', c: 'trèfle' }, RK = { A: 'As', K: 'Roi', Q: 'Dame', J: 'Valet', T: '10' };
   const label = s => (RK[s[0]] || s[0]) + ' de ' + FR[s[1]];
-  const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slot')].map(e => { const c = e.querySelector('.pc'); return c ? c.getAttribute('aria-label') : null; }), tags: ((document.querySelector('[data-t=pos]') || {}).textContent || '') }));
+  const st = () => p.evaluate(() => ({ cards: [...document.querySelectorAll('.live-slot')].map(e => { const c = e.querySelector('.pc'); return c ? c.getAttribute('aria-label') : null; }), tags: ((document.querySelector('[data-t=pos]') || {}).textContent || ''), opp: ((document.querySelector('[data-t=opp]') || {}).textContent || '') }));
   const id = s => '23456789TJQKA'.indexOf(s[0]) * 4 + 'shdc'.indexOf(s[1]);
   const POS = { 0: 'Bouton', 1: 'SB', 2: 'BB' };
   const n = C.seats + 1, effPos = b => ['BB', 'SB', 'Bouton', 'Cutoff', 'Hijack', 'UTG'][Math.min(5, b)];
@@ -172,6 +174,12 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     for (let k = 0; k < 3; k++) {
       if (await p.locator('.scr-teach').isHidden()) break;
       const at = +(await p.getAttribute('.scr-teach', 'data-at')), t = await p.evaluate(() => window.__t);
+      if ((await p.getAttribute('.scr-teach', 'data-kind')) === 'seat') {
+        // le siège de la table dessinée le plus proche de la zone lue : ses cartes sont-elles posées ?
+        const z = await p.evaluate(at => { const m = JSON.parse(localStorage['table-finale-ecran'] || '{}'), q = m.profiles && m.profiles[m.cur], a = q && ((q.auto && q.auto.seats) || q.seats); return a && a[at]; }, at);
+        let j = -1, bd = 1e9; if (z) t.seatsPx.forEach((s, k) => { const d = Math.hypot(s[0] + 34 - (z[0] + z[2] / 2) * 1280, s[1] + 23 - (z[1] + z[3] / 2) * 800); if (d < bd) { bd = d; j = k; } });
+        await p.click('.scr-teach [data-s=' + (j >= 0 && t.backs[j] ? 'seatin' : 'seatout') + ']'); tally.seatQ = (tally.seatQ || 0) + 1; await p.waitForTimeout(800); continue;
+      }
       const cs = at < 2 ? (t.hero || [])[at] : t.board[at - 2]; if (!cs) break;
       await p.click('.live-picker [data-c="' + id(cs) + '"]'); asked++; await p.waitForTimeout(1500);
     }
@@ -199,13 +207,15 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     await p.waitForTimeout(2500); await p.evaluate(() => { window.__t.myTurn = true; });
     await p.waitForTimeout(4500);
     let s = await st(); const q1 = await answer(); if (q1) s = await st(); tally.asked += q1;
-    const pre = judge(s.cards, hero, 'préflop'), wp = want(btnSeat), gp = (/lue : (.*)\)/.exec(s.tags) || [])[1];
+    const seatsOk = (s, t) => { if (!process.env.TF_NOBACK) return ''; const g = (/lus : (\d+)/.exec(s.opp) || [])[1], w = t.backs.filter(Boolean).length; if (g == null) tally.oppNone = (tally.oppNone || 0) + 1; else if (+g === w) tally.oppOk = (tally.oppOk || 0) + 1; else tally.oppBad = (tally.oppBad || 0) + 1; return +g === w ? '' : ' | adversaires lus ' + (g == null ? '—' : g) + ' (attendu ' + w + ')'; };
+    const sp = seatsOk(s, await p.evaluate(() => window.__t));
+    const pre = judge(s.cards, hero, 'préflop') + sp, wp = want(btnSeat), gp = (/lue : (.*)\)/.exec(s.tags) || [])[1];
     if (!gp) tally.posNone++; else if (gp === wp || (wp === 'SB' && gp === 'SB') || (wp === 'BB' && gp === 'BB')) tally.posOk++; else tally.posBad++;
     // flop : deux adversaires se couchent
     await p.evaluate(flop => { const t = window.__t; t.myTurn = false; t.board = flop; t.pot = 90; t.call = 40; t.bets = {}; t.backs = t.backs.map((v, i) => (i % 3 === 1 ? 0 : v)); }, flop);
     await p.waitForTimeout(6000);
     let s2 = await st(); const q2 = await answer(); if (q2) s2 = await st(); tally.asked += q2;
-    const fl = judge(s2.cards, hero.concat(flop), 'flop');
+    const fl = judge(s2.cards, hero.concat(flop), 'flop') + seatsOk(s2, await p.evaluate(() => window.__t));
     // tu te couches : cartes retirées ou assombries
     let gh = '', moved = '';
     const zone0 = await p.evaluate(() => { const m = JSON.parse(localStorage['table-finale-ecran'] || '{}'), a = m.profiles && m.profiles[m.cur] && m.profiles[m.cur].auto; return a && a.cards[0] ? a.cards[0].map(v => +v.toFixed(3)).join(',') : ''; });
@@ -225,6 +235,6 @@ const FLOP = [['Ks', 'Qd', '4c'], ['7h', '7s', '2d'], ['Ac', '9d', '5s'], ['Jd',
     btnSeat = (btnSeat + 1) % n; // le bouton passe au joueur suivant, dans le sens des aiguilles d'une montre
   }
   if (process.env.TF_DEBUG) (await p.evaluate(() => window.__tfDebug || [])).filter(e => new RegExp(process.env.TF_DEBUG).test(e.why)).forEach(e => console.log('   dbg', JSON.stringify(e).slice(0, +(process.env.TF_DEBUG_LEN || 400))));
-  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | questions posées ' + tally.asked + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | zones déplacées ' + (tally.moved || 0) + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+  console.log('   bilan ' + NAME + ' : cartes justes ' + tally.ok + ', questions ' + tally.q + ', FAUSSES ' + tally.bad + ' | questions posées ' + tally.asked + (process.env.TF_NOBACK ? ' | questions sièges ' + (tally.seatQ || 0) + ' | adversaires lus juste ' + (tally.oppOk || 0) + ', faux ' + (tally.oppBad || 0) + ', absent ' + (tally.oppNone || 0) : '') + ' | position juste ' + tally.posOk + ', fausse ' + tally.posBad + ', absente ' + tally.posNone + ' | fantômes ' + tally.ghost + ' | zones déplacées ' + (tally.moved || 0) + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
   await b.close();
 })();
