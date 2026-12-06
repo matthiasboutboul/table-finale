@@ -73,7 +73,7 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
       inp: Object.fromEntries(['pot', 'call', 'stack', 'bb'].map(f => [f, (document.querySelector('.live [data-f=' + f + ']') || {}).value])),
       pos: ((document.querySelector('[data-t=pos]') || {}).textContent || '').replace(/[()]|lue : /g, '').trim()
     }));
-    const tally = { dec: 0, ok: 0, q: 0, bad: 0, ghost: 0, posOk: 0, posBad: 0, posNone: 0, potOk: 0, potTot: 0, potBad: 0, potNone: 0, callOk: 0, callBad: 0, callNone: 0, stackOk: 0, stackBad: 0, stackNone: 0, oppOk: 0, oppBad: 0, oppNone: 0, bbOk: 0, bbBad: 0, effOk: 0, effBad: 0, sitOk: 0, sitBad: 0, sitNone: 0, vposOk: 0, vposBad: 0, vposNone: 0, asked: 0, seatQ: 0, other: 0 };
+    const tally = { dec: 0, ok: 0, q: 0, bad: 0, ghost: 0, posOk: 0, posBad: 0, posNone: 0, potOk: 0, potTot: 0, potBad: 0, potNone: 0, callOk: 0, callBad: 0, callNone: 0, stackOk: 0, stackBad: 0, stackNone: 0, oppOk: 0, oppBad: 0, oppNone: 0, bbOk: 0, bbBad: 0, effOk: 0, effBad: 0, sitOk: 0, sitBad: 0, sitNone: 0, vposOk: 0, vposBad: 0, vposNone: 0, goneOk: 0, goneBad: 0, asked: 0, seatQ: 0, other: 0 };
     let detected = false, det = '';
     const answer = async truth => {
       for (let k = 0; k < 4; k++) {
@@ -129,6 +129,15 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
           }
         }
       }
+      // joueurs sortis : places repérées au début et vides maintenant (sur PokerTH, toujours des éliminés)
+      if (tr.opp && pr.opps) {
+        const want = Math.max(0, pr.opps.length - tr.opp.length), g = pr.opps.filter(q => q.g), ge = g.filter(q => q.g === 'elim').length;
+        if (want || g.length) {
+          const good = g.length === want && ge === want;
+          if (good) tally.goneOk++; else tally.goneBad++;
+          oppTxt += ' | sortis ' + (g.map(q => q.g).join('/') || '—') + (good ? '' : ' (attendu ' + want + ' éliminé' + (want > 1 ? 's' : '') + ')');
+        }
+      }
       // tes deux cartes, dans n'importe quel ordre
       const hc = s.cards[0] === label(tr.cards[1]) && s.cards[1] === label(tr.cards[0]) ? [tr.cards[1], tr.cards[0]] : tr.cards;
       const want = hc.concat(tr.board), got = s.cards.slice(0, 7);
@@ -161,12 +170,12 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirS
       ' | à payer juste ' + tally.callOk + ', faux ' + tally.callBad + ', absent ' + tally.callNone +
       ' | tapis juste ' + tally.stackOk + ', faux ' + tally.stackBad + ', absent ' + tally.stackNone +
       ' | tapis adverses juste ' + tally.oppOk + ', faux ' + tally.oppBad + ', absent ' + tally.oppNone + ' | tapis effectif juste ' + tally.effOk + ', faux ' + tally.effBad + ' | grosse blinde juste ' + tally.bbOk + ', fausse ' + tally.bbBad +
-      ' | situation juste ' + tally.sitOk + ', fausse ' + tally.sitBad + ', absente ' + tally.sitNone + ' | relanceur juste ' + tally.vposOk + ', faux ' + tally.vposBad + ', absent ' + tally.vposNone + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
+      ' | situation juste ' + tally.sitOk + ', fausse ' + tally.sitBad + ', absente ' + tally.sitNone + ' | relanceur juste ' + tally.vposOk + ', faux ' + tally.vposBad + ', absent ' + tally.vposNone + ' | sortis juste ' + tally.goneOk + ', faux ' + tally.goneBad + ' | erreurs ' + errs.length + (errs.length ? ' → ' + [...new Set(errs)].slice(0, 2).join(' / ') : ''));
     all.push([name, tally]);
     await ctx.close();
   }
   const S = k => all.reduce((a, [, t]) => a + t[k], 0);
   console.log('bilan total : ' + all.length + ' sessions, décisions ' + S('dec') + ' | cartes justes ' + S('ok') + ', manquantes ' + S('q') + ', FAUSSES ' + S('bad') + ', fantômes ' + S('ghost') + ' | questions ' + S('asked') +
-    ' | position ' + S('posOk') + '/' + S('posBad') + '/' + S('posNone') + ' | pot ' + S('potOk') + '/' + S('potTot') + '/' + S('potBad') + '/' + S('potNone') + ' | à payer ' + S('callOk') + '/' + S('callBad') + '/' + S('callNone') + ' | tapis ' + S('stackOk') + '/' + S('stackBad') + '/' + S('stackNone') + ' | tapis adverses ' + S('oppOk') + '/' + S('oppBad') + '/' + S('oppNone') + ' | effectif ' + S('effOk') + '/' + S('effBad') + ' | grosse blinde ' + S('bbOk') + '/' + S('bbBad') + ' | situation ' + S('sitOk') + '/' + S('sitBad') + '/' + S('sitNone') + ' | relanceur ' + S('vposOk') + '/' + S('vposBad') + '/' + S('vposNone') + ' (juste/faux/absent)');
+    ' | position ' + S('posOk') + '/' + S('posBad') + '/' + S('posNone') + ' | pot ' + S('potOk') + '/' + S('potTot') + '/' + S('potBad') + '/' + S('potNone') + ' | à payer ' + S('callOk') + '/' + S('callBad') + '/' + S('callNone') + ' | tapis ' + S('stackOk') + '/' + S('stackBad') + '/' + S('stackNone') + ' | tapis adverses ' + S('oppOk') + '/' + S('oppBad') + '/' + S('oppNone') + ' | effectif ' + S('effOk') + '/' + S('effBad') + ' | grosse blinde ' + S('bbOk') + '/' + S('bbBad') + ' | situation ' + S('sitOk') + '/' + S('sitBad') + '/' + S('sitNone') + ' | relanceur ' + S('vposOk') + '/' + S('vposBad') + '/' + S('vposNone') + ' (juste/faux/absent) | sortis ' + S('goneOk') + '/' + S('goneBad'));
   await b.close();
 })();
