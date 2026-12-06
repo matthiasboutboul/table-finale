@@ -2013,6 +2013,7 @@ const liveNum = v => {
   const x = parseFloat(t.replace(',', '.')); return isFinite(x) ? x : null;
 };
 const SEAT_ACT_FR = { allin: 'tapis', raise: 'relance', bet: 'mise', call: 'suit', check: 'check', fold: 'couché' };
+const SEAT_GONE_FR = { vide: 'place vide', parti: 'parti', elim: 'éliminé' };
 const amtFmt = x => (x == null ? '—' : Math.abs(x - Math.round(x)) < 0.005 ? String(Math.round(x)) : fmt1(x));
 
 /* ---------- Lecture de l'écran : capture la fenêtre du site, apprend ses cartes et ses chiffres ---------- */
@@ -2327,7 +2328,7 @@ function mountScreenReader(host, api) {
   const failAt = new Map(), failedLong = k => failedNow(k) && performance.now() - (failAt.get(k) || 0) >= 900;
   let lastDetect = null;
   let lastSig = '', seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }, tick = 0, ocrBusy = false, ocrState = '', ocrCache = {};
-  let dealt = new Set(), dealtPrev = new Set(), handKey = '', btnHand = null, btnOwner = null, layout = null;
+  let dealt = new Set(), dealtPrev = new Set(), handKey = '', handPrev = '', btnHand = null, btnOwner = null, layout = null;
   // tapis, mise et dernier coup de chaque adversaire (lus autour de sa place) ; roundKey : la main et le tour de mise en cours
   let seatInfo = [], seatRR = 0, roundKey = '';
   const preset = () => P().auto || null;
@@ -3279,7 +3280,7 @@ function mountScreenReader(host, api) {
       if (sbB || bbB) found.push(sbB && bbB ? 'petite et grosse blinde' : sbB ? 'petite blinde' : 'grosse blinde');
       const p = P();
       p.auto = { kind: 'gen', label: 'détectée', H: 1000, hue, heroManual: false, cards: (hero ? hero.map(b => U.apply(null, b)) : [null, null]).concat(board ? board.map(b => U.apply(null, b)) : [null, null, null, null, null]), amt, head, seats: seats.map(sg => U(sg.x0 - (sg.x1 - sg.x0) * 0.1, sg.y0 - (sg.y1 - sg.y0) * 0.1, (sg.x1 - sg.x0) * 1.2, (sg.y1 - sg.y0) * 1.2)), back, felt: feltCol, btn, sbB, bbB };
-      p.seatIn = []; p.seatOut = {};
+      p.seatIn = []; p.seatOut = {}; p.backL = null;
       layout = null; lastSig = ''; skip.clear(); save();
       const miss = [];
       if (!amt.pot) miss.push('le pot');
@@ -3388,9 +3389,10 @@ function mountScreenReader(host, api) {
     const r = px(z);
     tctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, SCR_W, SCR_H);
     const d = tctx.getImageData(0, 0, SCR_W, SCR_H).data;
-    const v = new Float32Array(SCR_W * SCR_H * 3);
+    const v = new Float32Array(SCR_W * SCR_H * 3), raw = new Uint8Array(SCR_W * SCR_H * 3);
     let bright = 0, m = 0;
     for (let i = 0, k = 0; i < d.length; i += 4) {
+      raw[k] = d[i]; raw[k + 1] = d[i + 1]; raw[k + 2] = d[i + 2];
       v[k++] = d[i]; v[k++] = d[i + 1]; v[k++] = d[i + 2];
       if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 170) bright++;
     }
@@ -3400,7 +3402,88 @@ function mountScreenReader(host, api) {
     for (let i = 0; i < v.length; i++) { v[i] -= m; n += v[i] * v[i]; }
     n = Math.sqrt(n) || 1;
     for (let i = 0; i < v.length; i++) v[i] /= n;
-    return { v, bright: bright / (SCR_W * SCR_H), r };
+    return { v, raw, bright: bright / (SCR_W * SCR_H), r };
+  }
+  // Dos de cartes appris sur une table sans détection (sièges entourés à la main) : la couleur du dos, celle du tapis
+  // autour du siège, et la part de la zone qu'il couvre quand le joueur a des cartes (ou pas). Appris à ta première
+  // réponse « Oui, il a des cartes », puis à chaque coup lu (« Couché », une mise) : plus besoin de te redemander
+  const ringC = mk(32, 32), ringX = ringC.getContext('2d', { willReadFrequently: true });
+  const binOf = (r, g, b) => (r >> 4) * 256 + (g >> 4) * 16 + (b >> 4);
+  function domCol(pxs, avoid) {
+    const cnt = new Map(); let tot = 0;
+    for (const c of pxs) {
+      if (avoid && Math.hypot(c[0] - avoid[0], c[1] - avoid[1], c[2] - avoid[2]) < 45) continue;
+      const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]);
+      if (avoid && mn > 200 && mx - mn < 40) continue; // texte ou carte blanche
+      const k = binOf(c[0], c[1], c[2]), e = cnt.get(k) || [0, 0, 0, 0]; e[0]++; e[1] += c[0]; e[2] += c[1]; e[3] += c[2]; cnt.set(k, e); tot++;
+    }
+    let best = null; cnt.forEach(e => { if (!best || e[0] > best[0]) best = e; });
+    return best ? { col: [best[1] / best[0], best[2] / best[0], best[3] / best[0]].map(Math.round), share: best[0] / Math.max(1, pxs.length) } : null;
+  }
+  function ringFelt(z) {
+    const vw = video.videoWidth, vh = video.videoHeight, x0 = z[0] * vw, y0 = z[1] * vh, w = z[2] * vw, hh = z[3] * vh;
+    const X0 = Math.max(0, x0 - w * 0.5), Y0 = Math.max(0, y0 - hh * 0.5), X1 = Math.min(vw, x0 + w * 1.5), Y1 = Math.min(vh, y0 + hh * 1.5);
+    if (X1 - X0 < 4 || Y1 - Y0 < 4) return null;
+    ringX.drawImage(video, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, 32, 32);
+    const d = ringX.getImageData(0, 0, 32, 32).data, pxs = [];
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const X = X0 + (x + 0.5) * (X1 - X0) / 32, Y = Y0 + (y + 0.5) * (Y1 - Y0) / 32;
+      if (X >= x0 && X <= x0 + w && Y >= y0 && Y <= y0 + hh) continue;
+      const k = (y * 32 + x) * 4; pxs.push([d[k], d[k + 1], d[k + 2]]);
+    }
+    const f = domCol(pxs, null); return f ? f.col : null;
+  }
+  const backTol = (col, felt) => (felt ? Math.min(70, Math.hypot(col[0] - felt[0], col[1] - felt[1], col[2] - felt[2]) * 0.5) : 70);
+  function fracRaw(raw, col, felt) {
+    const tol = backTol(col, felt); let n = 0;
+    for (let i = 0; i < raw.length; i += 3) if (Math.hypot(raw[i] - col[0], raw[i + 1] - col[1], raw[i + 2] - col[2]) < tol) n++;
+    return n / (raw.length / 3);
+  }
+  function learnBack(i, smp, inn, sure) {
+    const p = P(); if ((!window.__tfNoBack && preset() && preset().back) || !smp.raw || !p.seats[i]) return;
+    let L = p.backL;
+    // ta réponse « il a des cartes » sur une image où la couleur apprise manque : la couleur était fausse, on la réapprend
+    if (L && inn && sure && fracRaw(smp.raw, L.col, L.felt) < 0.05) L = p.backL = null;
+    if (!L && inn) {
+      const felt = ringFelt(p.seats[i]), pxs = [];
+      for (let k = 0; k < smp.raw.length; k += 3) pxs.push([smp.raw[k], smp.raw[k + 1], smp.raw[k + 2]]);
+      const b = domCol(pxs, felt);
+      if (b && b.share >= 0.15) L = p.backL = { col: b.col, felt, fin: [], fout: [], s: {} };
+    }
+    if (!L) return;
+    // par siège aussi : la taille des dos et leur part de la zone changent d'un siège à l'autre (perspective, jetons)
+    const f = Math.round(fracRaw(smp.raw, L.col, L.felt) * 1000) / 1000, S = L.s || (L.s = {}), si = S[i] || (S[i] = { fin: [], fout: [] });
+    // un coup lu (pas ta réponse) qui contredit l'image (« il joue » sans presque rien de la couleur du dos) n'apprend rien
+    if (!sure && inn && L.fin.length && f < 0.5 * L.fin.slice().sort((x, y) => x - y)[L.fin.length >> 1]) return;
+    if (window.__tfDebug) window.__tfDebug.push({ why: 'learn', i, inn, sure: !!sure, col: L.col, felt: L.felt, f });
+    [inn ? L.fin : L.fout, inn ? si.fin : si.fout].forEach(l => { l.push(f); if (l.length > 8) l.shift(); });
+  }
+  // des cartes devant le siège d'après le dos appris : 1, 0, ou null si on ne peut pas trancher
+  // Un siège déjà vu avec et sans cartes : le seuil est le sien. Sinon, seulement les cas nets (beaucoup de dos, ou
+  // presque rien de la couleur du dos) ; entre les deux, la question est posée une fois pour ce siège
+  function backSeen(z, i) {
+    const L = P().backL; if (!L || !L.fin.length) return null;
+    const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1], si = (L.s || {})[i] || { fin: [], fout: [] };
+    const f = backFrac(z, L.col, L.felt);
+    let res = null;
+    if (si.fin.length) {
+      const inF = med(si.fin), outF = si.fout.length ? med(si.fout) : L.fout.length ? Math.min(med(L.fout), inF * 0.3) : 0;
+      if (inF - outF >= 0.08) { const thr = outF + (inF - outF) * 0.45, mg = (inF - outF) * 0.12; res = f >= thr + mg ? 1 : f <= thr - mg ? 0 : null; }
+    } else {
+      const inG = med(L.fin);
+      res = f >= inG * 0.7 ? 1 : f <= Math.min(0.03, inG * 0.1) ? 0 : null;
+    }
+    if (window.__tfDebug && window.__tfDebug.length < 4000) window.__tfDebug.push({ why: 'back', i, f: Math.round(f * 1000) / 1000, res });
+    return res;
+  }
+  // une réponse (la tienne, ou un coup lu à ce siège) : l'image du siège et le dos de cartes sont retenus
+  function learnSeat(i, smp, inn, sure) {
+    const p = P(), t = Object.assign({ inn }, quantVec(smp.v));
+    if (sure) {
+      if (inn) { p.seatIn.push(t); if (p.seatIn.length > 12) p.seatIn.shift(); }
+      else { const l = p.seatOut[i] || (p.seatOut[i] = []); l.push(t); if (l.length > 6) l.shift(); }
+    }
+    learnBack(i, smp, inn, sure);
   }
   // prépare un montant pour l'OCR : agrandi, binarisé, texte noir sur fond blanc
   function ocrPrep(z, H0) {
@@ -3462,6 +3545,8 @@ function mountScreenReader(host, api) {
   // pastilles et étiquettes qui ne sont pas un nom (« BIG BLIND », « DEALER », « Total »)
   const SEAT_BADGE = /^(big|small|blinds?|blinde|grosse|petite|dealer|donneur|bouton|button|sb|bb|pb|gb|btn|total|pot|bets?|mises?|stack|cave|all|in|tapis)$/i;
   // un journal de la partie raconte les coups à la troisième personne (« Player 3 calls $20 ») : ces lignes ne comptent pas
+  // place vide ou joueur sorti (« Éliminé », « Libre », « Empty seat ») : ni un nom, ni un montant
+  const SEAT_GONE = /^(éliminée?|eliminée?|eliminated|busted|parti|partie|left|libre|vide|empty|vacant)$/i;
   const SEAT_LOG = /^(calls|folds|bets|raises|checks|posts|wins|shows|mucks|collects|collected|suit|paie|relance|mise|couche|passe)$/i;
   const thumbC = mk(48, 48), thumbX = thumbC.getContext('2d', { willReadFrequently: true });
   // zone lue : centrée sur la place, à l'échelle de tes cartes (la place repérée n'a parfois que le bas des dos de cartes) ;
@@ -3479,6 +3564,25 @@ function mountScreenReader(host, api) {
     for (let i = 0; i < t.length; i++) t[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
     return t;
   }
+  // image fine du montant du tapis lu à cette place : un tapis qui change (mise, gain) est relu tout de suite
+  const sigC = mk(32, 10), sigX = sigC.getContext('2d', { willReadFrequently: true });
+  function stackSig(b) {
+    const vw = video.videoWidth, vh = video.videoHeight, w = b[2] - b[0], hh = b[3] - b[1];
+    const x0 = Math.max(0, b[0] - w * 0.15), y0 = Math.max(0, b[1] - hh * 0.15), x1 = Math.min(vw, b[2] + w * 0.15), y1 = Math.min(vh, b[3] + hh * 0.15);
+    if (x1 - x0 < 3 || y1 - y0 < 3) return null;
+    sigX.drawImage(video, x0, y0, x1 - x0, y1 - y0, 0, 0, 32, 10);
+    const d = sigX.getImageData(0, 0, 32, 10).data, t = new Uint8Array(320);
+    for (let i = 0; i < 320; i++) t[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+    return t;
+  }
+  // de l'écriture à l'endroit du tapis (des traits nets sur le fond), même si le moteur de texte ne l'a pas lue
+  function stackInk(b) {
+    const s = stackSig(b); if (!s) return false;
+    const srt = Array.from(s).sort((x, y) => x - y), med = srt[160];
+    let n = 0; for (let i = 0; i < s.length; i++) if (Math.abs(s[i] - med) > 40) n++;
+    return n >= 10;
+  }
+  const sigSame = (a, b) => { if (!a || !b) return true; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 18 && ++n >= 3) return false; return true; };
   const thumbSame = (a, b) => { if (!a || !b) return false; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 12 && ++n >= 2) return false; return true; };
   const isNumT = t => /\d/.test(t) && /^[\d.,\s]+[kKmM]?$/.test(t);
   const numT = t => isNumT(fixDigits(t).replace(/[$€£]/g, ''));
@@ -3513,7 +3617,7 @@ function mountScreenReader(host, api) {
     // « Tapis » seul (pas « Tapis : 1 500 ») : l'adversaire a tout misé
     if (!act && tk.some(o => /^tapis$/i.test(o.t) && !o.line.toks.some(q => q.x0 > o.x0 && isNumT(fixDigits(q.t).replace(/[$€£]/g, ''))))) act = 'allin';
     if (!act) { const as = tk.map(o => actOf(o.t)); act = ['allin', 'raise', 'bet', 'call', 'check', 'fold'].find(a => as.indexOf(a) >= 0) || null; }
-    const names = tk.filter(o => /[A-Za-zÀ-ÿ]{2,}/.test(o.t) && !actOf(o.t) && !SEAT_BADGE.test(o.t));
+    const names = tk.filter(o => /[A-Za-zÀ-ÿ]{2,}/.test(o.t) && !actOf(o.t) && !SEAT_BADGE.test(o.t) && !SEAT_GONE.test(o.t));
     let nums = tk.filter(o => isNumT(fixDigits(o.t).replace(/[$€£]/g, ''))).map(o => Object.assign(o, { v: parseAmount(fixDigits(o.t)) })).filter(o => o.v != null)
       // le numéro d'un nom (« Player 4 ») n'est pas un montant
       .filter(o => { const lt = o.line.toks, pv = lt[lt.indexOf(o) - 1]; return !(pv && names.indexOf(pv) >= 0 && o.x0 - pv.x1 < o.h * 0.9 && /^\d{1,2}$/.test(o.t)); });
@@ -3533,20 +3637,25 @@ function mountScreenReader(host, api) {
     if (!stack && nums.length >= 2) stack = nums.filter(o => !betLike(o)).sort((a, b) => dC(b) - dC(a))[0] || null;
     if (!stack && nums.length === 1 && !betLike(nums[0])) { const sc = [(seatsPx[i][0] + seatsPx[i][2]) / 2, (seatsPx[i][1] + seatsPx[i][3]) / 2]; if (dC(nums[0]) > Math.hypot(sc[0] - C[0], sc[1] - C[1])) stack = nums[0]; }
     const bet = nums.filter(o => o !== stack).sort((a, b) => dC(a) - dC(b))[0] || null;
-    return { stack: stack ? stack.v : null, st: stack ? stack.t : null, sure, bet: bet ? bet.v : null, act, t: tk.map(o => o.t).join(' ') };
+    const gw = tk.map(o => o.t).filter(t => SEAT_GONE.test(t)).join(' ');
+    // le nom collé au tapis : celui du joueur assis là (un mot seul près d'une place vide peut venir d'ailleurs, « Chat »)
+    const nmS = stack && sure ? names.filter(o => vAdj(stack, [o]) || after(stack, [o])).map(o => o.t) : [];
+    return { stack: stack ? stack.v : null, st: stack ? stack.t : null, sb: stack ? [stack.x0, stack.y0, stack.x1, stack.y1] : null, sure, bet: bet ? bet.v : null, act, nms: names.map(o => o.t), nmS, gw, t: tk.map(o => o.t).join(' ') };
   }
   async function ocrSeat() {
     const p = P(), n = p.seats.length;
     if (!n || !video.videoWidth) return;
-    // la prochaine place dont l'image a changé (ou pas encore lue pendant ce tour de mise)
-    let pick = -1, A = null, th = null;
+    // une place dont l'image ou le montant du tapis a changé (ou pas encore lue pendant ce tour de mise) ; d'abord les
+    // joueurs encore en jeu dont le tapis n'est pas lu pendant cette main ou vient de changer
+    let pick = -1, A = null, th = null, best = -1;
     for (let k = 0; k < n; k++) {
       const i = (seatRR + k) % n, zk = p.seats[i].join();
       if (!seatInfo[i] || seatInfo[i].z !== zk) seatInfo[i] = { z: zk };
       const Ai = seatArea(i); if (Ai.w < 8 || Ai.h < 8) continue;
-      const t = seatThumb(Ai);
-      if (seatInfo[i].rk === roundKey && thumbSame(seatInfo[i].th, t)) continue;
-      pick = i; A = Ai; th = t; break;
+      const t = seatThumb(Ai), q = seatInfo[i], sbCh = !!(q.sb && q.sbSig && !sigSame(q.sbSig, stackSig(q.sb)));
+      if (q.rk === roundKey && thumbSame(q.th, t) && !sbCh) continue;
+      const pr = (seen.seats[i] === 1 ? 2 : 0) + (q.hk !== handKey || q.stack == null || sbCh ? 1 : 0);
+      if (pr > best) { best = pr; pick = i; A = Ai; th = t; }
     }
     if (pick < 0) return;
     seatRR = (pick + 1) % n;
@@ -3573,6 +3682,8 @@ function mountScreenReader(host, api) {
     if (P() !== p || !seatInfo[pick] || seatInfo[pick].z !== p.seats[pick].join()) return;
     const q = seatInfo[pick], r = seatParse(pick, toks);
     if (!r.act) r.act = await seatLabel(pick, w);
+    const ink = !!q.sb && stackInk(q.sb);
+    if (r.stack == null && q.sb && !q.gone && (r.nms.length || r.act || ink)) { const s2 = await seatStack(q, w); if (s2) { r.stack = s2.v; r.st = s2.t; r.sure = !!q.sure; } }
     const others = seatInfo.filter((o, j) => o && j !== pick && o.last > 0).map(o => o.last).sort((a, b) => a - b);
     const med = others.length >= 2 ? others[others.length >> 1] : null;
     const all = others.concat(typeof seen.amt.stack === 'number' && seen.amt.stack > 0 ? [seen.amt.stack] : []).sort((a, b) => a - b);
@@ -3592,14 +3703,52 @@ function mountScreenReader(host, api) {
     // Proche des tapis de la table, il est cru tout de suite (c'est alors le dernier lu ici qui était faux)
     const near = v => all.length >= 2 && v >= medAll * 0.5 && v <= medAll * 2;
     const susp = v => !near(v) && ((q.last != null && v < q.last * 0.5) || (med != null && v < med * 0.25));
-    if (!keep && stack != null && susp(stack) && q.pend !== stack) {
+    // un montant vingt fois plus petit que les tapis de la table (« $5 » pour « $5,000 », coupé) n'est jamais cru
+    const zeroAllin = stack === 0 && r.act === 'allin', tiny = v => all.length >= 2 && v < medAll * 0.05 && r.act !== 'allin';
+    let fresh = false;
+    if (!keep && stack != null && !zeroAllin && susp(stack) && (q.pend !== stack || !sure || tiny(stack))) {
       q.tries = (q.tries || 0) + 1;
       q.pend = stack; again = q.tries <= 2; stack = q.hk === hk && q.stack != null && !susp(q.stack) ? q.stack : null; sure = stack != null && q.sure;
-    } else if (!keep && stack != null) { q.pend = null; q.tries = 0; q.last = stack; }
+    } else if (!keep && stack != null) { q.pend = null; q.tries = 0; q.last = stack; fresh = true; }
     q.alt = again && !q.alt;
-    Object.assign(q, { th: again ? null : th, rk, hk, stack, sure, bet: r.bet, act: r.act, t: r.t });
+    Object.assign(q, { th: again ? null : th, rk, hk, stack, sure, bet: r.bet, act: r.act, t: r.t, at: performance.now() });
+    if (r.sb) { q.sb = r.sb; q.st = r.st; }
+    if (q.sb) q.sbSig = stackSig(q.sb);
+    // place vide (ni nom, ni tapis, ni coup) : le joueur est parti ; s'il venait de faire tapis (ou n'avait plus rien), il a
+    // perdu et il est éliminé ; une place jamais occupée est vide. Une place qui se vide est relue une fois avant d'y croire ;
+    // un nom, un tapis, un coup ou des cartes la rendent de nouveau occupée
+    // Perdu : tapis poussé (ou plus rien), ou encore dans le coup (cartes vues, pas couché) quand la main s'est finie
+    // noms retenus seulement avec un tapis cru (pas un bout de nom lu avec un montant coupé) ; un nom déjà lu collé au
+    // tapis d'une place (celle-ci ou une autre : « Player » partout) compte comme un joueur assis
+    const nset = q.nset || (q.nset = []);
+    if (fresh) r.nmS.forEach(t => { if (t.length >= 3 && nset.indexOf(t) < 0) { nset.push(t); if (nset.length > 6) nset.shift(); } });
+    const known = t => seatInfo.some(o => o && o.nset && o.nset.indexOf(t) >= 0);
+    const here = r.stack != null || !!r.act || r.nms.some(t => !nset.length || known(t)) || ink;
+    if (r.act === 'allin' || r.stack === 0) q.allin = hk; else if (here && r.stack > 0 && q.allin && q.allin !== hk) q.allin = null;
+    if (r.act === 'fold') q.foldHk = hk;
+    if (here) { q.occ = 1; q.emp = 0; q.gone = null; q.lost = null; }
+    else if (!q.gone && (q.sb || r.gw)) {
+      q.emp = (q.emp || 0) + 1;
+      if (q.emp === 1) q.lost = !!q.allin || (!!q.cardHk && (q.cardHk === handKey || q.cardHk === handPrev) && q.foldHk !== q.cardHk);
+      if (q.emp >= 2) q.gone = /lib|vide|empty|vacant/i.test(r.gw) && !q.occ ? 'vide' : q.lost || /lim|bust/i.test(r.gw) ? 'elim' : q.occ ? 'parti' : 'vide';
+      else q.th = null;
+    }
     if (rk === roundKey) bbFromBets();
-    if (window.__tfDebug) window.__tfDebug.push({ why: 'seat', i: pick, t: r.t, stack: q.stack, bet: r.bet, act: r.act, sure: q.sure });
+    if (window.__tfDebug) window.__tfDebug.push({ why: 'seat', i: pick, t: r.t, stack: q.stack, bet: r.bet, act: r.act, sure: q.sure, gone: q.gone || undefined });
+  }
+  // tapis pas lu alors qu'on sait où il s'écrit (lu à cet endroit avant) : relu seul, agrandi, sur une ligne
+  async function seatStack(q, w) {
+    const vw = video.videoWidth, vh = video.videoHeight, b = q.sb, bw = b[2] - b[0], bh = b[3] - b[1];
+    const x0 = Math.max(0, b[0] - bw * 0.3), y0 = Math.max(0, b[1] - bh * 0.25), x1 = Math.min(vw, b[2] + bw * 0.3), y1 = Math.min(vh, b[3] + bh * 0.25);
+    if (x1 - x0 < 4 || y1 - y0 < 4) return null;
+    const pr = ocrPrep([x0 / vw, y0 / vh, (x1 - x0) / vw, (y1 - y0) / vh], 40);
+    if (pr.empty) return null;
+    let t = '';
+    try { t = fixDigits(ocrText((await w.recognize(pr.c)).data.text)); } catch (e) { return null; }
+    const cur = /[$€£]/.test(q.st || ''), gs = (t.match(/[$€£]?\s?\d[\d.,]*\d|[$€£]?\s?\d/g) || []).filter(g => !cur || /[$€£]/.test(g) || /\d[.,]\d{3}/.test(g));
+    const g = gs.sort((a, c) => c.length - a.length)[0], v = g ? parseAmount(g) : null;
+    if (window.__tfDebug) window.__tfDebug.push({ why: 'seatstack', t, v });
+    return v != null ? { v, t: g } : null;
   }
   async function seatLabel(i, w) {
     const p = P(), z = p.seats[i], vw = video.videoWidth, vh = video.videoHeight;
@@ -3630,7 +3779,7 @@ function mountScreenReader(host, api) {
     if (window.__tfDebug) window.__tfDebug.push({ why: 'seatlab', i, t: txt, act });
     return act;
   }
-  async function ocrRound() { await ocrAmounts(); await ocrSeat(); }
+  async function ocrRound() { const t0 = performance.now(); await ocrAmounts(); const fast = performance.now() - t0 < 60; await ocrSeat(); if (fast) await ocrSeat(); }
   // pas de blindes lues : la grosse blinde se déduit des mises avant le flop. D'abord la mise du joueur en grosse blinde
   // (ou le double de celle de la petite blinde, s'il a relancé) ; sinon une mise et son double (petite et grosse blinde,
   // ta propre blinde comprise : la plus grosse mise moins ce qu'il te reste à payer). Les blindes montent pendant un
@@ -3697,6 +3846,16 @@ function mountScreenReader(host, api) {
         const ln = ocrText(raw2).split(/\n+/).map(l => ({ l, v: parseAmount(l) })).filter(o => o.v != null);
         if (ln.length) { raw = raw2; t = ocrText(raw2).replace(/\s*\n\s*/g, ' '); v = ln[0].v; }
         else if (/(check|parole)/i.test(raw2)) { raw = raw2; t = ocrText(raw2); }
+      }
+      // grosse blinde : « 10/20 » (les deux blindes) donne la seconde ; écrite en tout petit et illisible, elle est relue
+      // agrandie deux fois plus, puis trois fois plus
+      if (k === 'bb' && /\d\s*\/\s*\d/.test(t)) { const hb = parseHead(t).bb; if (hb != null) v = hb; }
+      if (k === 'bb' && v == null) {
+        for (const H of [96, 144]) {
+          const pr2 = ocrPrep(p.amt[k], H); if (!pr2 || pr2.empty) break;
+          const raw2 = (await w.recognize(pr2.c)).data.text, t2 = fixDigits(ocrText(raw2)), v2 = /\d\s*\/\s*\d/.test(t2) ? parseHead(t2).bb : parseAmount(t2);
+          if (v2 != null) { raw = raw2; t = t2; v = v2; break; }
+        }
       }
       // lecture douteuse (« sa.9% » pour « $4,990 ») : un signe qui n'a rien à faire dans un montant, ou un tapis à une
       // seule décimale ; relue en plus grand, la nouvelle lecture est gardée si elle est propre
@@ -3947,12 +4106,17 @@ function mountScreenReader(host, api) {
     res.cards.forEach((c, i) => { if (typeof c === 'number') { if (used.has(c)) res.cards[i] = '?'; else used.add(c); } });
     const ci = res.cards.findIndex((c, i) => c === '?' && !skip.has('c' + i));
     if (ci >= 0) res.unk = { kind: 'card', i: ci, smp: smps[ci] };
-    const back = preset() && preset().back;
+    const back = !window.__tfNoBack && preset() && preset().back;
     if (back) { p.seats.forEach(z => res.seats.push(backFrac(z, back, preset().felt) > 0.12 ? 1 : 0)); res.smps = smps; return res; }
     p.seats.forEach((z, i) => {
       const smp = sampleColor(z), list = p.seatIn.concat(p.seatOut[i] || []), m = bestCos(smp.v, list);
-      if (m.s >= 0.88) res.seats.push(m.t.inn ? 1 : 0);
-      else { res.seats.push('?'); if (!res.unk && !skip.has('s' + i)) res.unk = { kind: 'seat', i, smp }; }
+      if (m.s >= 0.88) { res.seats.push(m.t.inn ? 1 : 0); return; }
+      const bs = backSeen(z, i); if (bs != null) { res.seats.push(bs); return; }
+      // ce que les textes du siège disent déjà : un coup de ce tour (« Couché », ou une mise : il joue), une place vide
+      const live = res.cards[0] != null && res.cards[1] != null, q = seatInfo[i];
+      const ev = !live || !q ? null : q.gone ? 0 : q.rk === roundKey && q.act && performance.now() - (q.at || 0) < 4000 ? (q.act === 'fold' ? 0 : 1) : null;
+      if (ev != null) { res.seats.push(ev); if (q.learnRk !== roundKey) { q.learnRk = roundKey; learnSeat(i, smp, ev === 1, false); save(); } return; }
+      res.seats.push('?'); if (!res.unk && !skip.has('s' + i)) res.unk = { kind: 'seat', i, smp };
     });
     res.smps = smps;
     return res;
@@ -4521,7 +4685,7 @@ function mountScreenReader(host, api) {
     z0.cards.forEach((z, i) => { if (!z) return; const r = seen.cards[i]; box2(z, (i + 1) + (typeof r === 'number' ? ' ' + cardLabel(r) : r === '?' ? ' ?' : ''), hl('cards', i) || hl('card', i) ? '#E5533B' : '#D4A24C'); });
     AMT_KEYS.forEach(k => { const z = (drag && calib && calib.kind === 'amt' && calib.key === k) ? drag : p.amt[k]; if (z) { const r = seen.amt[k]; box2(z, AMT_FR[k] + (r === '?' ? ' ?' : r != null ? ' ' + amtFmt(r) : ''), hl('amt', k) ? '#E5533B' : '#3DB489'); } });
     if (p.amt.head) box2(p.amt.head, 'Blindes' + (typeof seen.amt.bb === 'number' ? ' ' + amtFmt(seen.amt.bb) : '') + (seen.players ? ' · ' + seen.players + ' joueurs' : ''), '#3DB489');
-    z0.seats.forEach((z, i) => { const r = seen.seats[i], q = seatInfo[i]; box2(z, 'S' + (i + 1) + (r === 1 ? ' en jeu' : r === 0 ? ' couché' : r === '?' ? ' ?' : '') + (btnOwner === i ? ' · D' : '') + (q && q.hk === handKey && q.stack != null ? ' · ' + amtFmt(q.stack) : '') + (q && q.rk === roundKey && q.act ? ' · ' + SEAT_ACT_FR[q.act] : ''), hl('seat', i) ? '#E5533B' : '#9AA8B6'); });
+    z0.seats.forEach((z, i) => { const r = seen.seats[i], q = seatInfo[i]; box2(z, 'S' + (i + 1) + (r === 1 ? ' en jeu' : q && q.gone ? ' ' + SEAT_GONE_FR[q.gone] : r === 0 ? ' couché' : r === '?' ? ' ?' : '') + (btnOwner === i ? ' · D' : '') + (q && q.hk === handKey && q.stack != null ? ' · ' + amtFmt(q.stack) : '') + (q && q.rk === roundKey && q.act ? ' · ' + SEAT_ACT_FR[q.act] : ''), hl('seat', i) ? '#E5533B' : '#9AA8B6'); });
     const bz = (drag && calib && calib.kind === 'btn') ? drag : null;
     if (bz) box2(bz, 'D', '#E5533B');
     if (seen.btnAt) { vctx.strokeStyle = '#E5533B'; vctx.beginPath(); vctx.arc(seen.btnAt[0] * W, seen.btnAt[1] * H, 14, 0, Math.PI * 2); vctx.stroke(); }
@@ -4541,7 +4705,7 @@ function mountScreenReader(host, api) {
       'Montants : ' + amtTxt,
       'En-tête : ' + (ocrCache.head ? '« ' + ocrCache.head.t + ' »' : p.amt.head ? 'pas encore lu' : 'pas de zone') + ' · grosse blinde ' + (seen.amt.bb == null ? '—' : seen.amt.bb) + ' · joueurs ' + (seen.players || '—'),
       'Bouton : ' + (!p.btn ? 'pas de modèle' : seen.btnAt ? 'trouvé' : 'pas trouvé sur cette image') + ' · petite blinde : ' + (!p.sbB ? '—' : seen.sbAt ? 'trouvée' : 'pas trouvée') + ' · grosse blinde : ' + (!p.bbB ? '—' : seen.bbAt ? 'trouvée' : 'pas trouvée') + ' · position lue : ' + (seen.pos ? RV_POS_FR[seen.pos] : '—'),
-      'Sièges : ' + (seen.seats.length ? seen.seats.map((r, i) => 'S' + (i + 1) + ' ' + (r === 1 ? 'en jeu' : r === 0 ? 'couché' : '?') + (seatInfo[i] && seatInfo[i].t ? ' « ' + seatInfo[i].t + ' »' : '')).join(', ') : 'aucun'),
+      'Sièges : ' + (seen.seats.length ? seen.seats.map((r, i) => 'S' + (i + 1) + ' ' + (r === 1 ? 'en jeu' : seatInfo[i] && seatInfo[i].gone ? SEAT_GONE_FR[seatInfo[i].gone] : r === 0 ? 'couché' : '?') + (seatInfo[i] && seatInfo[i].t ? ' « ' + seatInfo[i].t + ' »' : '')).join(', ') : 'aucun'),
       lastDetect ? 'Détection : tapis ' + lastDetect.felt.join(',') + ' · hauteur de carte ' + lastDetect.cardH + ' · ' + lastDetect.cards + ' cartes blanches · mots lus : ' + lastDetect.words : 'Détection : pas lancée'
     ];
     const c = mk(W, H), g = c.getContext('2d');
@@ -4590,12 +4754,12 @@ function mountScreenReader(host, api) {
     if (!p.cards[0] || !p.cards[1]) { if (preset() && layout && tick % 4 === 0 && trackHero(layout)) { layout = null; info(); } return; }
     const r = read();
     const hk2 = r.cards.slice(0, 2), heroKey = hk2.every(c => typeof c === 'number') ? hk2.slice().sort((a, b) => a - b).join() : null;
-    if (heroKey !== null && heroKey !== handKey) { handKey = heroKey; dealtPrev = dealt; dealt = new Set(); }
+    if (heroKey !== null && heroKey !== handKey) { handPrev = handKey; handKey = heroKey; dealtPrev = dealt; dealt = new Set(); }
     roundKey = handKey + '|' + r.cards.slice(2).filter(c => c !== null).length;
     // un adversaire dont on a lu un coup ou une mise pendant cette main (même « Couché ») a été servi : il compte pour les
     // positions ; de même un joueur servi à la main d'avant dont on lit encore le tapis (couché avant qu'on voie ses cartes)
     seatInfo.forEach((q, i) => { if (q && q.hk === handKey && i < p.seats.length && (q.act || q.bet > 0 || (q.stack > 0 && dealtPrev.has(i)))) dealt.add(i); });
-    r.seats.forEach((s, i) => { if (s === 1) dealt.add(i); });
+    r.seats.forEach((s, i) => { if (s === 1) { dealt.add(i); const q = seatInfo[i]; if (q) { q.cardHk = handKey; if (q.gone) { q.gone = null; q.emp = 0; } } } });
     if (p.btn && (tick % 8 === 0 || !seen.btnAt)) {
       const t0 = performance.now(), fb = findButton(), ms = Math.round(performance.now() - t0);
       // pas trouvé sur cette image (caché un instant par une animation, une mise) : pendant la même main, le bouton
@@ -4640,10 +4804,12 @@ function mountScreenReader(host, api) {
       pos: posInfo ? posInfo.pos : null,
       players: pm ? (seen.players || null) : (posInfo && posInfo.n ? posInfo.n : null),
       // par adversaire : en jeu, tapis (lu pendant cette main), dernier coup et lu pendant ce tour de mise, position
-      opps: !pm && p.seats.length ? p.seats.map((z, i) => { const q = seatInfo[i] || {}; return { in: r.seats[i] === 1 ? 1 : r.seats[i] === 0 ? 0 : null, s: q.hk === handKey && q.stack != null ? q.stack : null, ok: q.sure ? 1 : 0, a: q.rk === roundKey ? q.act || null : null, f: q.rk === roundKey ? 1 : 0, p: posInfo && posInfo.seat ? posInfo.seat[i] || null : null }; }) : null
+      opps: !pm && p.seats.length ? p.seats.map((z, i) => { const q = seatInfo[i] || {}; return { in: r.seats[i] === 1 ? 1 : r.seats[i] === 0 ? 0 : null, s: q.hk === handKey && q.stack != null ? q.stack : null, ok: q.sure ? 1 : 0, a: q.rk === roundKey ? q.act || null : null, f: q.rk === roundKey ? 1 : 0, p: posInfo && posInfo.seat ? posInfo.seat[i] || null : null, g: q.gone && r.seats[i] !== 1 ? q.gone : null }; }) : null
     };
     if (window.__tfProbe) window.__tfOpps = out.opps;
-    if (!pm && !p.amt.bb && (typeof seen.amt.bb !== 'number' || seen.bbG)) { const g = bbGuess(); if (g != null) { seen.amt.bb = g; seen.bbG = 1; } }
+    // pas de grosse blinde lisible (pas de zone, ou une zone illisible) : déduite des mises
+    const bbZoneOk = p.amt.bb && ocrCache.bb && typeof ocrCache.bb.v === 'number';
+    if (!pm && !bbZoneOk && (typeof seen.amt.bb !== 'number' || seen.bbG)) { const g = bbGuess(); if (g != null) { seen.amt.bb = g; seen.bbG = 1; } }
     AMT_KEYS.forEach(k => { if (typeof seen.amt[k] === 'number') out.amt[k] = seen.amt[k]; });
     const sig = JSON.stringify(out);
     if (sig === lastSig) api.apply(out);
@@ -4725,7 +4891,7 @@ function mountScreenReader(host, api) {
       if (z === 'done') finishCalib();
       else if (z === 'cards') { if (p.auto) { if (!layout) return; p.auto.cards = [null, null, null, null, null, null, null]; } else p.cards = []; calib = { kind: 'cards', i: 0 }; info(); }
       else if (z === 'amt') { calib = { kind: 'amt', key: zb.dataset.k }; info(); }
-      else if (z === 'seat') { if (p.auto) p.auto.seats = []; p.seats = []; p.seatOut = {}; calib = { kind: 'seat' }; info(); }
+      else if (z === 'seat') { if (p.auto) p.auto.seats = []; p.seats = []; p.seatOut = {}; p.backL = null; calib = { kind: 'seat' }; info(); }
       else if (z === 'btn') { calib = { kind: 'btn' }; info(); }
       return;
     }
@@ -4736,7 +4902,7 @@ function mountScreenReader(host, api) {
     else if (s === 'stop') stop();
     else if (s === 'diag') diagnostic();
     else if (s === 'forget' && confirm('Oublier les cartes et sièges appris pour « ' + mem.cur + ' » ? Les zones sont gardées (pour les replacer, relance « Détecter la table »).')) {
-      p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; save();
+      p.tpl = []; p.tint = {}; p.suitSmall = {}; p.seatIn = []; p.seatOut = {}; p.backL = null; save();
       // aussi la mémoire de la lecture en cours : sinon une carte déjà lue sur une image identique revient telle quelle
       autoDone.clear(); autoFail.clear(); failAt.clear(); lastSym.clear(); symGen++; skip.clear();
       seen = { cards: [], amt: {}, amtTxt: {}, seats: [], btnAt: null }; ocrCache = {}; seatInfo = []; lastSig = ''; dealt = new Set(); handKey = '';
@@ -4746,9 +4912,7 @@ function mountScreenReader(host, api) {
     else if (s === 'none' && teach) { learnCard(-1, teach.smp); endTeach(); info(); }
     
     else if ((s === 'seatin' || s === 'seatout') && teach) {
-      const t = Object.assign({ inn: s === 'seatin' }, quantVec(teach.smp.v));
-      if (t.inn) { p.seatIn.push(t); if (p.seatIn.length > 12) p.seatIn.shift(); }
-      else { const l = p.seatOut[teach.i] || (p.seatOut[teach.i] = []); l.push(t); if (l.length > 6) l.shift(); }
+      learnSeat(teach.i, teach.smp, s === 'seatin', true);
       save(); endTeach(); info();
     } else if (s === 'pnew') {
       const n = (prompt('Nom du site ?') || '').trim().slice(0, 40);
@@ -5061,6 +5225,12 @@ function liveAdvise(o) {
     if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (o.prof ? ' jouant le top ' + o.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
   }
   if (res && eff != null && eff < stack * 0.8) res = Object.assign({}, res, { lines: ['Tapis effectif : ' + amtFmt(eff) + (bb > 0 ? ' (' + nb(eff / bb) + ' BB)' : '') + ' — le plus gros tapis adverse encore en jeu est plus petit que le tien : c\'est tout ce que tu peux gagner ou perdre dans ce coup.'].concat(res.lines || []) });
+  // avant le flop : joueurs éliminés ou partis, pas comptés dans les positions (à part des joueurs couchés)
+  const outs = Array.isArray(o.opps) ? o.opps.filter(q => q.g === 'elim' || q.g === 'parti') : [];
+  if (res && street === 'pre' && outs.length) {
+    const ne = outs.filter(q => q.g === 'elim').length, np = outs.length - ne, left = o.opps.filter(q => !q.g).length + 1;
+    res = Object.assign({}, res, { lines: (res.lines || []).concat(['À la table : ' + left + ' joueurs — ' + [ne ? ne + ' éliminé' + (ne > 1 ? 's' : '') : '', np ? np + ' parti' + (np > 1 ? 's' : '') : ''].filter(Boolean).join(', ') + ', pas comptés dans les positions.']) });
+  }
   return { res, eq, need, fair, call, pot, pos: o.pos || null, posGuess, stackBB, eff, note, hero, board, street, lvl, nOpp: n, evc: eq * (pot + call) - call };
 }
 // historique des mains (onglet Stats) : une main = deux cartes, un conseil retenu par tour
@@ -5156,7 +5326,9 @@ function wLive(host) {
       return '<button data-c="' + c + '" class="' + (red ? 'red' : '') + '"' + (taken.has(c) && !teaching ? ' disabled' : '') + ' aria-label="' + RANK_SG[ri] + ' de ' + SUIT_NAME[s] + '">' + (RANKS[ri] === 'T' ? '10' : RANKS[ri]) + '<i>' + SUIT_SYM[s] + '</i></button>';
     }).join('')).join('');
     $('[data-t=pos]', host).textContent = st.autoPos ? '(lue : ' + RV_POS_FR[st.autoPos] + ')' : '';
-    $('[data-t=opp]', host).textContent = st.autoOpp != null ? '(lus : ' + st.autoOpp + ')' : '';
+    // joueurs sortis de la table : éliminés (tapis perdu) ou partis, à part des joueurs couchés
+    const gone = k => (st.autoOpps || []).filter(q => q.g === k).length, ne = gone('elim'), npa = gone('parti');
+    $('[data-t=opp]', host).textContent = st.autoOpp != null ? '(lus : ' + st.autoOpp + (ne ? ' · ' + ne + ' éliminé' + (ne > 1 ? 's' : '') : '') + (npa ? ' · ' + npa + ' parti' + (npa > 1 ? 's' : '') : '') + ')' : '';
     schedule();
   }
   function schedule() { clearTimeout(timer); timer = later(compute, 25); }
