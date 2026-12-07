@@ -5255,8 +5255,18 @@ function lrPre(H, o, nEq) {
 }
 // combinaisons de la plus forte à la plus faible sur ce tableau : force (très forte 5 … rien 0, tirage 2) et outs
 const LR_TIER = { monster: 5, strong: 4, medium: 3, draw: 2, weak: 1, air: 0 };
+// gardé par tableau : chaque combinaison n'est évaluée qu'une fois par tableau (la lecture d'écran recalcule souvent)
+const LR_SC = new Map();
 function lrScore(combos, board) {
-  return combos.map(cb => { const T = handTier(cb, board); return { cb, v: evalCards(cb.concat(board)), t: LR_TIER[T.tier], d: board.length >= 5 ? 0 : T.outs }; }).sort((a, b) => b.v - a.v);
+  const bk = board.join();
+  let M = LR_SC.get(bk);
+  if (!M) { M = new Map(); LR_SC.set(bk, M); if (LR_SC.size > 6) LR_SC.delete(LR_SC.keys().next().value); }
+  return combos.map(cb => {
+    const id = cb[0] * 52 + cb[1];
+    let x = M.get(id);
+    if (!x) { const T = handTier(cb, board); x = { v: evalCards(cb.concat(board)), t: LR_TIER[T.tier], d: board.length >= 5 ? 0 : T.outs }; M.set(id, x); }
+    return { cb, v: x.v, t: x.t, d: x.d };
+  }).sort((a, b) => b.v - a.v);
 }
 // ce qu'un coup dit de sa main.
 // Mise : ses mains assez fortes pour cette taille (petite mise : main moyenne ou mieux ; grosse mise, ou au turn
@@ -5285,8 +5295,8 @@ function lrNarrow(list, a, street) {
 const lrCap = (l, m) => (l.length <= m ? l : l.filter((x, i) => i % Math.ceil(l.length / m) === 0));
 // de quoi est faite sa range sur le tableau actuel
 function lrMix(combos, board) {
-  const c = { f: 0, m: 0, t: 0, w: 0 }, L = lrCap(combos, 300);
-  L.forEach(cb => { const t = handTier(cb, board).tier; if (t === 'monster' || t === 'strong') c.f++; else if (t === 'medium') c.m++; else if (t === 'draw') c.t++; else c.w++; });
+  const c = { f: 0, m: 0, t: 0, w: 0 }, L = lrScore(combos, board);
+  L.forEach(x => { if (x.t >= 4) c.f++; else if (x.t === 3) c.m++; else if (x.t === 2) c.t++; else c.w++; });
   const p = x => Math.round(x / L.length * 100);
   return [c.f ? p(c.f) + ' % de mains fortes' : '', c.m ? p(c.m) + ' % de mains moyennes' : '', c.t ? p(c.t) + ' % de tirages' : '', c.w ? p(c.w) + ' % de mains faibles ou de bluffs' : ''].filter(Boolean).join(', ');
 }
@@ -5299,30 +5309,32 @@ function liveRange(o, hero, board, street, nEq) {
   for (let i = 0; i <= ci; i++) {
     const nm = ORD[i], s = H && H.st[nm];
     if (i === ci) {
-      if (call > 0 && pot > call) acts.push({ s: nm, b: board, t: 'bet', f: call / (pot - call), cur: 1 });
+      if (call > 0 && pot > call) acts.push({ s: nm, b: board, t: 'bet', r: call / (pot - call), cur: 1 });
       else if (ins.length && ins.every(q => q.f && q.a === 'check')) acts.push({ s: nm, b: board, t: 'check', cur: 1 });
     } else if (s) {
       const nx = H.st[ORD[i + 1]];
-      acts.push({ s: nm, b: s.board, t: s.f > 0.05 ? 'bet' : nx && nx.p0 > s.p0 * 1.1 ? 'call' : 'check', f: s.f });
+      acts.push({ s: nm, b: s.board, t: s.f > 0.05 ? 'bet' : nx && nx.p0 > s.p0 * 1.1 ? 'call' : 'check', r: s.f });
     }
   }
+  // taille de mise par tranche (petite, moyenne, grosse) : la range ne change pas à chaque lecture du pot
+  acts.forEach(a => { if (a.t === 'bet') a.f = a.r < 0.45 ? 0.33 : a.r < 0.9 ? 0.66 : 1.2; });
+  const txt = a => (a.t === 'bet' ? (a.cur ? 'mise ' : 'a misé ') + lrFrac(a.r) : a.t === 'call' ? 'a payé ta mise' : 'a checké') + ' ' + LR_ST[a.s];
   const P = lrPre(H, o, nEq);
-  const sig = P.key + '|' + acts.map(a => a.s + a.t + (a.t === 'bet' ? Math.round(a.f * 20) : '')).join(',');
+  const sig = P.key + '|' + acts.map(a => a.s + a.t + (a.t === 'bet' ? a.f : '')).join(',');
   const ck = hero.join() + '|' + board.join() + '|' + nEq + '|' + sig;
   let R = LR_CACHE.get(ck);
-  if (R) return R;
-  const base = lrCap(setToCombos(P.set, new Set(hero.concat(board))), 450);
+  if (R) return Object.assign({}, R, { acts: acts.map(txt) });
+  const base = lrCap(setToCombos(P.set, new Set(hero.concat(board))), 360);
   if (!base.length) return null;
   let main = base, others = base;
   acts.forEach(a => {
     main = lrNarrow(lrScore(main, a.b), a, a.s).map(x => x.cb);
     if (nEq > 1 && a.t === 'bet' && !a.cur) others = lrNarrow(lrScore(others, a.b), { t: 'call' }, a.s).map(x => x.cb);
   });
-  const txt = a => (a.t === 'bet' ? (a.cur ? 'mise ' : 'a misé ') + lrFrac(a.f) : a.t === 'call' ? 'a payé ta mise' : 'a checké') + ' ' + LR_ST[a.s];
-  R = { pools: nEq > 1 ? [main].concat(Array(nEq - 1).fill(others)) : [main], sig, ag: P.ag, pre: P.d, acts: acts.map(txt), mix: lrMix(main, board), n: main.length, bet: acts.some(a => a.t === 'bet') };
+  R = { pools: nEq > 1 ? [main].concat(Array(nEq - 1).fill(others)) : [main], sig, ag: P.ag, pre: P.d, mix: lrMix(main, board), n: main.length };
   LR_CACHE.set(ck, R);
   if (LR_CACHE.size > 60) LR_CACHE.delete(LR_CACHE.keys().next().value);
-  return R;
+  return Object.assign({}, R, { acts: acts.map(txt) });
 }
 
 // équité gardée tant que les cartes, le nombre d'adversaires et leur style ne changent pas
