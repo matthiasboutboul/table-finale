@@ -1922,9 +1922,11 @@ function wEquity(host) {
 // Équité multi-adversaires : chaque adversaire reçoit une main de sa range (ou au hasard).
 function equityMulti(hero, board, nOpp, combos, sims) {
   if (nOpp < 1) return 1;
-  const dead0 = new Set(hero.concat(board));
-  const pool = combos ? combos.filter(c => !dead0.has(c[0]) && !dead0.has(c[1])) : null;
-  if (pool && !pool.length) return null;
+  const dead0 = new Set(hero.concat(board)), alive = l => l.filter(c => !dead0.has(c[0]) && !dead0.has(c[1]));
+  // combos : une seule range pour tous, ou une range par adversaire (tableau de ranges)
+  const per = !!(combos && combos.length && Array.isArray(combos[0]) && Array.isArray(combos[0][0]));
+  const pools = per ? combos.map(alive) : null, pool = combos && !per ? alive(combos) : null;
+  if ((pool && !pool.length) || (pools && pools.some(l => !l.length))) return null;
   const deck = [];
   for (let c = 0; c < 52; c++) if (!dead0.has(c)) deck.push(c);
   const need = 5 - board.length;
@@ -1937,8 +1939,9 @@ function equityMulti(hero, board, nOpp, combos, sims) {
     let ok = true;
     for (let o = 0; o < nOpp && ok; o++) {
       let a, b, tries = 0;
+      const P = pools ? pools[Math.min(o, pools.length - 1)] : pool;
       do {
-        if (pool) { const cb = pool[(Math.random() * pool.length) | 0]; a = cb[0]; b = cb[1]; }
+        if (P) { const cb = P[(Math.random() * P.length) | 0]; a = cb[0]; b = cb[1]; }
         else { a = deck[(Math.random() * deck.length) | 0]; b = deck[(Math.random() * deck.length) | 0]; }
         if (++tries > 200) { ok = false; break; }
       } while (a === b || used[a] || used[b]);
@@ -1964,7 +1967,7 @@ function equityMulti(hero, board, nOpp, combos, sims) {
   return done ? share / done : null;
 }
 
-const LIVE_PROFILES = [['15%', 'Serré'], ['30%', 'Normal'], ['50%', 'Large'], ['', 'Au hasard']];
+const LIVE_PROFILES = [['auto', 'Selon ses coups'], ['15%', 'Serré'], ['30%', 'Normal'], ['50%', 'Large'], ['', 'Au hasard']];
 const LIVE_SIT = [['auto', 'Auto'], ['first', 'Personne n\'a relancé'], ['limp', 'Des limps'], ['open', 'Une relance'], ['shove', 'Tapis devant moi'], ['3bet', 'On m\'a 3-bet']];
 const STREET_FR = { pre: 'Préflop', flop: 'Flop', turn: 'Turn', river: 'River' };
 const AMT_KEYS = ['pot', 'call', 'stack', 'bb'];
@@ -5105,10 +5108,11 @@ function boardTexture(board) {
   const rs = Array.from(new Set(board.map(rankOf))).sort((a, b) => a - b);
   let conn = 0; for (let i = 1; i < rs.length; i++) if (rs[i] - rs[i - 1] <= 2) conn++;
   const paired = rs.length < board.length;
-  const wet = ms >= 3 || (ms >= 2 && conn >= 1) || conn >= 2;
-  return { wet, txt: (ms >= 3 ? 'couleur possible' : ms === 2 ? 'tirage couleur possible' : 'arc-en-ciel') + (conn >= 2 ? ', très connecté' : conn ? ', un peu connecté' : ', déconnecté') + (paired ? ', pairé' : '') };
+  const wet = ms >= 3 || (ms >= 2 && conn >= 1) || conn >= 2, top = rs[rs.length - 1];
+  return { wet, mono: ms >= 3, paired, conn, high: top >= 10, low: top <= 7, txt: (ms >= 3 ? 'couleur possible' : ms === 2 ? 'tirage couleur possible' : 'arc-en-ciel') + (conn >= 2 ? ', très connecté' : conn ? ', un peu connecté' : ', déconnecté') + (paired ? ', pairé' : '') };
 }
 
+const FRAC_FR = { 0.33: '1/3', 0.5: '1/2', 0.75: '3/4' };
 function livePost(ctx, lv) {
   lv = lv || 'tres';
   const L = COACH_LV[lv];
@@ -5117,7 +5121,13 @@ function livePost(ctx, lv) {
   const T = pf ? { tier: 'medium', outs: 0 } : handTier(hero, board), tex = pf ? { wet: false, txt: '' } : boardTexture(board);
   const outs = street === 'river' || pf ? 0 : T.outs, draw = outs >= 8;
   let lines = pf ? [] : ['Ta main : ' + madeHandText(hero, board) + ' (' + TIER_FR[T.tier] + ').', 'Tableau : ' + tex.txt + '.'];
-  if (outs) lines.push(outs + ' outs pour une couleur ou une quinte : environ ' + Math.min(100, outs * (street === 'flop' ? 4 : 2)) + ' % de toucher ' + (street === 'flop' ? 'd\'ici la river (règle du 4)' : 'à la river (règle du 2)') + '.');
+  const rng = pf ? null : ctx.rng, ag = rng ? rng.ag : null;
+  if (rng) {
+    lines.push((nOpp > 1 ? 'Avant le flop (adversaire principal) : ' : 'Avant le flop : ') + rng.pre + '.');
+    if (rng.acts.length) lines.push('Depuis : ' + rng.acts.join(', ') + '.');
+    lines.push('Sa range probable (' + rng.n + ' combinaisons) : ' + rng.mix + '.');
+  }
+  if (outs && T.tier !== 'monster') lines.push(outs + ' outs pour une couleur ou une quinte : environ ' + Math.min(100, outs * (street === 'flop' ? 4 : 2)) + ' % de toucher ' + (street === 'flop' ? 'd\'ici la river (règle du 4)' : 'à la river (règle du 2)') + '.');
   const S = ctx.eff != null ? ctx.eff : stack;
   const spr = S != null && pot > 0 ? (S - call) / (pot + call) : null;
   const strong = T.tier === 'monster' || T.tier === 'strong';
@@ -5133,6 +5143,8 @@ function livePost(ctx, lv) {
   let k, label, why;
   if (call > 0) {
     const implied = draw && street !== 'river' && (spr == null || spr > 2) ? L.implied : 0;
+    // range probable connue : sans paire ni tirage, on ne voit pas toujours la river, on compte 85 % de son équité
+    const real = rng && !L.exact && street !== 'river' && (T.tier === 'air' || T.tier === 'weak') ? 0.85 : 1, eqP = eq * real;
     const raiseAt = lv === 'pro' ? Math.min(0.85, Math.max(need + 0.12, fair + 0.2)) : Math.min(0.85, Math.max(need + 0.15, fair + 0.25, L.raiseMin));
     const evCall = eq * (pot + call) - call;
     if (eq >= raiseAt) {
@@ -5143,7 +5155,7 @@ function livePost(ctx, lv) {
       k = 'raise'; const to = Math.round(call * 3 + pot * 0.3);
       label = allin(to) ? 'Tapis (semi-bluff)' : 'Relancer à environ ' + amtFmt(to) + ' (semi-bluff)';
       why = 'Gros tirage (' + outs + ' outs) : relancer gagne souvent le pot tout de suite, et sinon tu as encore beaucoup d\'équité.';
-    } else if (L.exact ? evCall > 0 : eq + implied >= need + L.margin) {
+    } else if (L.exact ? evCall > 0 : eqP + implied >= need + L.margin) {
       k = 'call'; label = 'Payer';
       why = L.exact ? 'Payer rapporte ' + sgn(evCall) + ' en moyenne : c\'est mieux que se coucher (0).'
         : eq < need ? 'Juste en dessous du seuil, mais ton tirage peut te rapporter plus tard (cotes implicites).'
@@ -5151,23 +5163,166 @@ function livePost(ctx, lv) {
     } else {
       k = 'fold'; label = 'Se coucher';
       why = L.exact ? 'Payer coûterait ' + sgn(evCall) + ' en moyenne : se coucher (0) vaut mieux.'
+        : real < 1 && eq + implied >= need + L.margin ? 'Ton équité (' + fmt1(eq * 100) + ' %) dépasse à peine les ' + fmt1(need * 100) + ' % nécessaires, mais sans paire ni tirage tu n\'en profites pas toute : tu ne verras pas toujours la river.'
         : eq + implied >= need ? 'Ton équité couvre tout juste le seuil : sans marge de sécurité, un joueur prudent passe.'
         : 'Il te faut ' + fmt1(need * 100) + ' % d\'équité pour payer, tu n\'en as que ' + fmt1(eq * 100) + ' %.';
     }
     if (L.exact) lines.push('EV : se coucher 0, payer ' + sgn(evCall) + (k === 'raise' ? ', relancer davantage si l\'adversaire paie avec des mains plus faibles' : '') + '. Les gains futurs d\'un tirage ne sont pas comptés.');
   } else {
     const val = Math.min(0.85, fair + L.valueOver);
-    if (eq >= val) { k = 'bet'; const f = lv === 'bon' ? 0.5 : tex.wet ? 0.75 : 0.5; label = 'Miser ' + amtFmt(pct(f)) + ' (' + (f === 0.75 ? '3/4' : '1/2') + ' du pot)'; why = 'Tu es devant la plupart du temps : mise pour la valeur' + (f === 0.75 ? ', assez gros pour faire payer les tirages.' : '.'); }
+    // taille de la mise de valeur selon le tableau : grosse sur un tableau à tirages, petite sur un tableau pairé et sec
+    const vf = lv === 'bon' ? 0.5 : street === 'river' ? (T.tier === 'monster' ? 0.75 : 0.5) : tex.mono ? 0.5 : tex.paired && !tex.wet ? 0.33 : tex.wet ? 0.75 : 0.5;
+    const vwhy = lv === 'bon' ? '.' : street === 'river' ? (vf === 0.75 ? '. À la river, avec une très grosse main, mise gros.' : '.') : tex.mono ? '. Trois cartes de la même couleur : une mise moyenne suffit, une grosse mise ne se ferait payer que par mieux.' : vf === 0.33 ? '. Tableau pairé et sec : peu de mains peuvent payer, une petite mise se fait payer plus souvent.' : vf === 0.75 ? ', assez gros pour faire payer les tirages.' : '.';
+    // mise de continuation : tu as relancé avant le flop, sur un tableau sec et haut (ou pairé) qui favorise tes mains
+    const favor = !tex.wet && (tex.high || tex.paired);
+    if (eq >= val) { k = 'bet'; label = 'Miser ' + amtFmt(pct(vf)) + ' (' + FRAC_FR[vf] + ' du pot)'; why = 'Tu es devant la plupart du temps : mise pour la valeur' + vwhy; }
     else if (outs >= L.semiOuts && nOpp <= 2) { k = 'bet'; label = 'Miser ' + amtFmt(pct(0.5)) + ' (1/2 du pot)'; why = 'Semi-bluff : tu gagnes s\'ils se couchent, et tu as ' + outs + ' outs sinon.'; }
-    else if (L.cbet && nOpp === 1 && street === 'flop' && !tex.wet) { k = 'bet'; label = 'Miser ' + amtFmt(pct(0.33)) + ' (1/3 du pot)'; why = 'Mise de continuation, si tu as relancé avant le flop : sur un tableau sec, une petite mise gagne souvent le pot tout de suite.'; }
+    else if (L.cbet && nOpp === 1 && street === 'flop' && ag === 'hero' && (favor || !tex.wet)) { k = 'bet'; label = 'Miser ' + amtFmt(pct(0.33)) + ' (1/3 du pot)'; why = 'Mise de continuation : tu as relancé avant le flop et ce tableau sec ' + (favor ? 'touche surtout tes mains de relanceur (As, figures, grosses paires)' : 'touche rarement ses mains') + '. Une petite mise gagne souvent le pot tout de suite.'; }
+    else if (L.cbet && nOpp === 1 && street === 'flop' && !ag && !tex.wet) { k = 'bet'; label = 'Miser ' + amtFmt(pct(0.33)) + ' (1/3 du pot)'; why = 'Mise de continuation, si tu as relancé avant le flop : sur un tableau sec, une petite mise gagne souvent le pot tout de suite.'; }
     else if (eq >= fair && lv !== 'bon') { k = 'check'; label = 'Checker ou petite mise'; why = 'Légèrement au-dessus de ta part (' + fmt1(fair * 100) + ' %) : garde le pot petit.'; }
     else { k = 'check'; label = 'Checker'; why = eq >= fair ? 'Un peu devant, mais pas assez pour miser sans risque.' : 'En dessous de ta part équitable (' + fmt1(fair * 100) + ' %) : pas de mise.'; }
     if (L.exact) lines.push('Ta part équitable du pot : ' + fmt1(fair * 100) + ' %. Le bot mise seulement pour la valeur, au-delà de ' + fmt1(val * 100) + ' %.');
+    if (k === 'check' && street === 'flop' && nOpp === 1 && ag === 'hero') lines.push(favor ? 'Tableau sec et haut : il favorise tes mains de relanceur. Un joueur plus agressif ferait ici une petite mise de continuation (1/3 du pot).' : tex.low && tex.wet ? 'Tableau bas et connecté : il touche plutôt les mains qui ont payé ta relance. Sans main ni tirage, checker est plus sûr.' : 'Tu as relancé avant le flop, mais ce tableau ne t\'avantage pas nettement.');
+    if (k === 'check' && ag === 'opp' && rng && rng.acts.some(a => /a checké/.test(a) && a.indexOf(LR_ST[street]) > 0)) lines.push('Celui qui a relancé avant le flop a checké : il n\'a souvent rien touché.');
+    if (k === 'check' && ag === 'opp' && street === 'flop' && !(rng && rng.acts.length)) lines.push('C\'est lui qui a relancé avant le flop : il misera souvent, checker pour le laisser miser est normal.');
   }
+  if (call > 0 && tex.mono && T.cat < 5 && pot > call && call / (pot - call) >= 0.6) lines.push('Trois cartes de la même couleur : une grosse mise montre souvent la couleur.');
   if (k === 'raise' && ctx.eff != null && call > 0 && ctx.eff <= call * 1.001) { k = 'call'; label = 'Payer'; why = 'Ton adversaire est à tapis : relancer n\'apporte rien, payer suffit (' + fmt1(eq * 100) + ' % d\'équité pour ' + fmt1(need * 100) + ' % nécessaires).'; }
   if (lv === 'bon') lines = lines.slice(0, 1).concat(['Règle simple : ' + (call > 0 ? 'paie seulement si ton équité dépasse le seuil d\'au moins 5 points.' : 'mise seulement avec une main nettement devant, sinon checke.')]);
   if (L.exact && ctx.sims) lines.unshift('Équité : ' + fmt1(eq * 100) + ' % ± ' + fmt1(196 * Math.sqrt(eq * (1 - eq) / ctx.sims)) + ' (' + ctx.sims.toLocaleString('fr-FR') + ' simulations).');
   return { k, label, why, lines };
+}
+
+/* ---------- Range probable des adversaires après le flop (aide en direct, coach de poche) ---------- */
+// mémoire d'une main : situation avant le flop, pot au début de chaque tour, mise rencontrée à chaque tour.
+// manual : saisie à la main (coach de poche), la dernière valeur tapée compte ; sinon (lecture d'écran) le plus
+// petit pot lu du tour est celui du début du tour, et la plus grosse mise lue est celle qu'on a dû payer
+function liveHist(manual) {
+  let H = null;
+  return {
+    see(o) {
+      const hero = o.hero;
+      if (hero.some(c => c === null || c === undefined)) { H = null; return null; }
+      const street = ['pre', , , 'flop', 'turn', 'river'][o.board.length], key = hero.join();
+      if (!street) return H;
+      if (!H || H.key !== key) H = { key, pre: null, pp: null, st: {} };
+      const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0);
+      if (street === 'pre') { if (!H.st.flop && pot > 0) H.pp = manual || H.pp == null ? pot : Math.min(H.pp, pot); return H; }
+      const p0 = Math.max(0, pot - call), f = call > 0 && pot > call ? call / (pot - call) : 0;
+      const s = H.st[street];
+      if (!s) H.st[street] = { p0, f, n: o.nOpp, board: o.board.slice() };
+      else if (manual) { s.p0 = p0; s.f = f; }
+      else { if (p0 > 0 && p0 < s.p0) s.p0 = p0; s.f = Math.max(s.f, f); }
+      return H;
+    },
+    // après le calcul avant le flop : situation lue et coup conseillé
+    pre(v) {
+      if (H && v && v.street === 'pre' && v.res && !H.st.flop) H.pre = { sit: v.res.sit || null, vpos: v.res.vpos || null, k: v.res.k, pos: v.pos || v.posGuess || null };
+    }
+  };
+}
+const LR_POS = { UTG: 'en UTG', HJ: 'au Hijack', CO: 'au Cutoff', BTN: 'au Bouton', SB: 'en petite blinde', BB: 'en grosse blinde' };
+const LR_ST = { flop: 'au flop', turn: 'au turn', river: 'à la river' };
+const lrFrac = f => (f < 0.42 ? '1/3 du pot' : f < 0.62 ? '1/2 du pot' : f < 0.87 ? '3/4 du pot' : f < 1.2 ? 'le pot' : 'plus que le pot');
+// range avant le flop, d'après la situation lue et la taille du pot au flop (par joueur : limp, relance, 3-bet, 4-bet)
+function lrPre(H, o, nEq) {
+  const pre = H && H.pre, fl = H && H.st.flop, bb = o.bb, sit = pre && pre.sit, hk = pre && pre.k;
+  // grosse blinde crédible : le pot lu avant le flop vaut entre 1 et 30 blindes
+  const bbOk = bb > 0 && H && H.pp != null && H.pp / bb >= 1 && H.pp / bb <= 30;
+  let lvl = null;
+  if (bbOk && fl && fl.p0 > 0) { const per = fl.p0 / bb / ((fl.n || nEq) + 1); lvl = per <= 1.6 ? 0 : per <= 5.5 ? 1 : per <= 15 ? 2 : 3; }
+  if (lvl === null && sit) lvl = sit === 'shove' ? 2 : sit === '3bet' ? 2 : sit === 'open' ? (hk === 'raise' ? 2 : 1) : (hk === 'raise' || hk === 'allin') ? 1 : 0;
+  const hpos = (pre && pre.pos) || o.pos || null, ins = Array.isArray(o.opps) ? o.opps.filter(q => q.in === 1) : [];
+  const vBB = (ins.length === 1 && ins[0].p === 'BB') || (hpos === 'SB' && nEq === 1 && sit === 'first');
+  const R = (set, d, ag, x) => ({ set, d: d + ' (environ ' + fmt0(setPct(set)) + ' % des mains' + (x ? ', ' + x : '') + ')', ag, key: lvl + '|' + sit + '|' + (pre && pre.vpos) + '|' + hpos + '|' + (vBB ? 1 : 0) });
+  if (lvl === null) return R(topPercent(30), 'situation avant le flop inconnue, mains jouables', null);
+  if (sit === 'shove') return R(topPercent(12), 'tapis avant le flop', null);
+  if (lvl === 0) return R(bandSet(3, 55), 'pot limpé', null, 'sans les plus fortes : elles auraient relancé');
+  if (lvl === 1) {
+    if (sit === 'open') return pre.vpos && RFI[pre.vpos] ? R(RFI[pre.vpos], 'il a ouvert ' + LR_POS[pre.vpos], 'opp') : R(topPercent(22), 'il a relancé avant toi', 'opp');
+    if (sit === 'first' || sit === 'limp') {
+      const c = CALL_PCT[hpos] || 15, hi = o.players === 2 ? 55 : vBB ? c + 18 : sit === 'limp' ? 40 : c + 4;
+      return R(bandSet(3, hi), vBB ? 'il a défendu sa grosse blinde contre ta relance' : 'il a payé ta relance', 'hero', 'sans les plus fortes : il les aurait relancées');
+    }
+    return R(topPercent(25), 'pot relancé une fois avant le flop', null);
+  }
+  if (lvl === 2) {
+    if (sit === 'open' || sit === 'limp') return R(bandSet(2.5, 14), 'il a payé ta 3-bet', 'hero', 'sans les plus fortes : il aurait relancé');
+    if (sit) return R(topPercent(7), 'il a relancé ta relance, une 3-bet', 'opp');
+    return R(topPercent(10), 'pot relancé deux fois avant le flop (3-bet)', null);
+  }
+  return R(topPercent(4.5), 'pot relancé trois fois avant le flop (4-bet)', null, 'les plus fortes');
+}
+// combinaisons de la plus forte à la plus faible sur ce tableau : force (très forte 5 … rien 0, tirage 2) et outs
+const LR_TIER = { monster: 5, strong: 4, medium: 3, draw: 2, weak: 1, air: 0 };
+function lrScore(combos, board) {
+  return combos.map(cb => { const T = handTier(cb, board); return { cb, v: evalCards(cb.concat(board)), t: LR_TIER[T.tier], d: board.length >= 5 ? 0 : T.outs }; }).sort((a, b) => b.v - a.v);
+}
+// ce qu'un coup dit de sa main.
+// Mise : ses mains assez fortes pour cette taille (petite mise : main moyenne ou mieux ; grosse mise, ou au turn
+// et à la river : main forte ou mieux), ses tirages avant la river, et des bluffs pris parmi ses mains faibles,
+// moins qu'un joueur équilibré (environ la moitié de taille / (1 + 2 × taille)).
+// Payer : ni ses mains sans rien ni tirage, ni une partie de ses très grosses mains (il aurait relancé).
+// Checker : une partie de ses mains fortes aurait misé.
+function lrNarrow(list, a, street) {
+  const n = list.length, draws = street !== 'river';
+  if (n <= 10) return list;
+  const half = (arr, keep) => arr.filter((x, i) => keep(x) || i % 2 === 1);
+  let out;
+  if (a.t === 'bet') {
+    const f = a.f || 0.5, thr = f < 0.45 ? 3 : street === 'flop' && f < 0.9 ? 3 : 4;
+    const val = list.filter(x => x.t >= thr), semi = draws ? list.filter(x => x.t < thr && x.d >= 8) : [];
+    const rest = list.filter(x => x.t < thr && !(draws && x.d >= 8)), share = clamp(0.55 * f / (1 + 2 * f), 0.08, 0.2);
+    const nb = Math.min(rest.length, Math.round(share * (val.length + semi.length) / (1 - share)));
+    const step = nb ? rest.length / nb : 0, bl = [];
+    for (let i = 0; i < nb; i++) bl.push(rest[rest.length - 1 - Math.floor(i * step)]);
+    out = val.concat(semi, bl);
+  } else if (a.t === 'call') {
+    out = half(list.filter(x => x.t >= 1 || (draws && x.d >= 4)), x => x.t < 5);
+  } else out = half(list, x => x.t < 4);
+  return out.length >= 8 ? out : list;
+}
+const lrCap = (l, m) => (l.length <= m ? l : l.filter((x, i) => i % Math.ceil(l.length / m) === 0));
+// de quoi est faite sa range sur le tableau actuel
+function lrMix(combos, board) {
+  const c = { f: 0, m: 0, t: 0, w: 0 }, L = lrCap(combos, 300);
+  L.forEach(cb => { const t = handTier(cb, board).tier; if (t === 'monster' || t === 'strong') c.f++; else if (t === 'medium') c.m++; else if (t === 'draw') c.t++; else c.w++; });
+  const p = x => Math.round(x / L.length * 100);
+  return [c.f ? p(c.f) + ' % de mains fortes' : '', c.m ? p(c.m) + ' % de mains moyennes' : '', c.t ? p(c.t) + ' % de tirages' : '', c.w ? p(c.w) + ' % de mains faibles ou de bluffs' : ''].filter(Boolean).join(', ');
+}
+const LR_CACHE = new Map();
+function liveRange(o, hero, board, street, nEq) {
+  const H = o.hist || null, call = Math.max(0, o.call || 0), pot = Math.max(0, o.pot || 0);
+  const ORD = ['flop', 'turn', 'river'], ci = ORD.indexOf(street);
+  const ins = Array.isArray(o.opps) ? o.opps.filter(q => q.in === 1) : [];
+  const acts = [];
+  for (let i = 0; i <= ci; i++) {
+    const nm = ORD[i], s = H && H.st[nm];
+    if (i === ci) {
+      if (call > 0 && pot > call) acts.push({ s: nm, b: board, t: 'bet', f: call / (pot - call), cur: 1 });
+      else if (ins.length && ins.every(q => q.f && q.a === 'check')) acts.push({ s: nm, b: board, t: 'check', cur: 1 });
+    } else if (s) {
+      const nx = H.st[ORD[i + 1]];
+      acts.push({ s: nm, b: s.board, t: s.f > 0.05 ? 'bet' : nx && nx.p0 > s.p0 * 1.1 ? 'call' : 'check', f: s.f });
+    }
+  }
+  const P = lrPre(H, o, nEq);
+  const sig = P.key + '|' + acts.map(a => a.s + a.t + (a.t === 'bet' ? Math.round(a.f * 20) : '')).join(',');
+  const ck = hero.join() + '|' + board.join() + '|' + nEq + '|' + sig;
+  let R = LR_CACHE.get(ck);
+  if (R) return R;
+  const base = lrCap(setToCombos(P.set, new Set(hero.concat(board))), 450);
+  if (!base.length) return null;
+  let main = base, others = base;
+  acts.forEach(a => {
+    main = lrNarrow(lrScore(main, a.b), a, a.s).map(x => x.cb);
+    if (nEq > 1 && a.t === 'bet' && !a.cur) others = lrNarrow(lrScore(others, a.b), { t: 'call' }, a.s).map(x => x.cb);
+  });
+  const txt = a => (a.t === 'bet' ? (a.cur ? 'mise ' : 'a misé ') + lrFrac(a.f) : a.t === 'call' ? 'a payé ta mise' : 'a checké') + ' ' + LR_ST[a.s];
+  R = { pools: nEq > 1 ? [main].concat(Array(nEq - 1).fill(others)) : [main], sig, ag: P.ag, pre: P.d, acts: acts.map(txt), mix: lrMix(main, board), n: main.length, bet: acts.some(a => a.t === 'bet') };
+  LR_CACHE.set(ck, R);
+  if (LR_CACHE.size > 60) LR_CACHE.delete(LR_CACHE.keys().next().value);
+  return R;
 }
 
 // équité gardée tant que les cartes, le nombre d'adversaires et leur style ne changent pas
@@ -5180,13 +5335,17 @@ function liveAdvise(o) {
   const street = ['pre', , , 'flop', 'turn', 'river'][board.length];
   const n = o.nOpp;
   if (n < 1) return { msg: 'Tous tes adversaires se sont couchés : le pot est à toi.' };
-  const combos = o.prof ? setToCombos(parseRange(o.prof).set, null) : null;
+  const auto = o.prof === 'auto', prof = auto ? '30%' : o.prof;
+  const combos = prof ? setToCombos(parseRange(prof).set, null) : null;
   // préflop, les joueurs encore à parler se couchent souvent : l'équité de repli se calcule contre 2 adversaires au plus
   const nEq = street === 'pre' ? Math.min(n, 2) : n, lvl = COACH_LV[o.lvl] ? o.lvl : 'tres', LV = COACH_LV[lvl];
   const sims = Math.max(2000, Math.round(LV.sims / nEq));
-  const ek = hero.join() + '|' + board.join() + '|' + nEq + '|' + (o.prof || '') + '|' + sims;
+  // après le flop, en automatique : la range de chacun selon ce qu'il a fait avant le flop et ses mises depuis
+  let rng = null;
+  if (auto && street !== 'pre') { try { rng = liveRange(o, hero, board, street, nEq); } catch (e) { rng = null; } }
+  const ek = hero.join() + '|' + board.join() + '|' + nEq + '|' + (rng ? rng.sig : prof || '') + '|' + sims;
   let eq = EQ_CACHE.get(ek);
-  if (eq === undefined) { eq = equityMulti(hero, board, nEq, combos, sims); EQ_CACHE.set(ek, eq); if (EQ_CACHE.size > 400) EQ_CACHE.delete(EQ_CACHE.keys().next().value); }
+  if (eq === undefined) { eq = equityMulti(hero, board, nEq, rng ? rng.pools : combos, sims); EQ_CACHE.set(ek, eq); if (EQ_CACHE.size > 400) EQ_CACHE.delete(EQ_CACHE.keys().next().value); }
   if (eq === null) return { msg: 'Calcul impossible avec ces cartes.' };
   const pot = Math.max(0, o.pot || 0), call = Math.max(0, o.call || 0), stack = o.stack, bb = o.bb;
   // position non lue (bouton du donneur pas trouvé) : avant le flop, la mise à payer la trahit souvent (rien à payer :
@@ -5209,7 +5368,7 @@ function liveAdvise(o) {
   }
   const stackBB = stack != null && bb > 0 ? stack / bb : null, effBB = eff != null && bb > 0 ? eff / bb : null;
   const need = call > 0 ? call / (pot + call) : 0, fair = 1 / (nEq + 1);
-  const ctx = { hero, board, eq, need, fair, pot, call, stack, eff, street, nOpp: nEq, pos, stackBB: effBB != null ? effBB : stackBB, bb, sit: o.sit || 'auto', acts, sims, players: o.players || null };
+  const ctx = { hero, board, eq, need, fair, pot, call, stack, eff, street, nOpp: nEq, pos, stackBB: effBB != null ? effBB : stackBB, bb, sit: o.sit || 'auto', acts, sims, players: o.players || null, rng };
   let res = null, note;
   if (street === 'pre') {
     if (pos && bb > 0) {
@@ -5222,7 +5381,8 @@ function liveAdvise(o) {
   }
   if (!res) {
     res = livePost(ctx, lvl);
-    if (!note) note = 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (o.prof ? ' jouant le top ' + o.prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
+    if (!note) note = rng ? 'Équité calculée contre la range probable de ' + (nEq > 1 ? 'tes ' + nEq + ' adversaires' : 'ton adversaire') + ' : ce qu\'il a fait avant le flop et ses mises depuis. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.'
+      : 'Indication basée sur l\'équité contre ' + nEq + ' adversaire' + (nEq > 1 ? 's' : '') + (prof ? ' jouant le top ' + prof.replace('%', ' %') + ' des mains' : ' aux mains aléatoires') + '. Ce n\'est pas un solveur : la lecture des joueurs compte aussi.';
   }
   if (res && eff != null && eff < stack * 0.8) res = Object.assign({}, res, { lines: ['Tapis effectif : ' + amtFmt(eff) + (bb > 0 ? ' (' + nb(eff / bb) + ' BB)' : '') + ' — le plus gros tapis adverse encore en jeu est plus petit que le tien : c\'est tout ce que tu peux gagner ou perdre dans ce coup.'].concat(res.lines || []) });
   // avant le flop : joueurs éliminés ou partis, pas comptés dans les positions (à part des joueurs couchés)
@@ -5262,7 +5422,7 @@ function wLive(host) {
   const u = uid();
   let lvl0 = 'tres';
   try { const v = localStorage.getItem('table-finale-coach'); if (COACH_LV[v]) lvl0 = v; } catch (e) { /* ignoré */ }
-  const st = { lvl: lvl0, cards: [null, null, null, null, null, null, null], pot: '1,5', call: '1', stack: '', bb: '1', opp: 1, oppMode: 'auto', posMode: 'auto', sit: 'auto', prof: '30%', autoOpp: null, autoPos: null };
+  const st = { lvl: lvl0, cards: [null, null, null, null, null, null, null], pot: '1,5', call: '1', stack: '', bb: '1', opp: 1, oppMode: 'auto', posMode: 'auto', sit: 'auto', prof: 'auto', autoOpp: null, autoPos: null };
   let timer = null, pip = null, lastView = null;
   const canPip = 'documentPictureInPicture' in window;
   const num = (f, label) => '<div class="field"><label for="l' + f + u + '">' + label + '</label><input id="l' + f + u + '" data-f="' + f + '" type="text" inputmode="decimal" autocomplete="off" value="' + esc(st[f]) + '"></div>';
@@ -5282,7 +5442,7 @@ function wLive(host) {
     '<div class="lbl" style="margin-bottom:6px">Adversaires encore dans le coup <span class="auto-tag" data-t="opp"></span></div>' +
     '<div class="seg" data-k="oppMode">' + ['auto', 1, 2, 3, 4, 5, 6, 7, 8].map(n => '<button data-v="' + n + '"' + (n === 'auto' ? ' class="on"' : '') + '>' + (n === 'auto' ? 'Auto' : n) + '</button>').join('') + '</div>' +
     '<div class="lbl" style="margin-bottom:6px">Leur style</div>' +
-    '<div class="seg" data-k="prof">' + LIVE_PROFILES.map(p => '<button data-v="' + p[0] + '"' + (p[0] === '30%' ? ' class="on"' : '') + '>' + p[1] + '</button>').join('') + '</div>' +
+    '<div class="seg" data-k="prof">' + LIVE_PROFILES.map(p => '<button data-v="' + p[0] + '"' + (p[0] === st.prof ? ' class="on"' : '') + '>' + p[1] + '</button>').join('') + '</div>' +
     '<div class="lbl" style="margin-bottom:6px">Situation préflop</div>' +
     '<div class="seg" data-k="sit">' + LIVE_SIT.map(p => '<button data-v="' + p[0] + '"' + (p[0] === 'auto' ? ' class="on"' : '') + '>' + p[1] + '</button>').join('') + '</div>' +
     '<div class="row"><button class="btn ghost sm" data-a="new" style="flex:1">Nouvelle main</button><button class="btn ghost sm" data-a="undo" style="flex:1">Annuler la dernière carte</button>' +
@@ -5295,7 +5455,12 @@ function wLive(host) {
     stopped() { if (pip) pip.close(); },
     apply(r) {
       let ch = false;
-      if (r.cards.join() !== st.cards.join()) { st.cards = r.cards; ch = true; }
+      if (r.cards.join() !== st.cards.join()) {
+        // nouveau tour : rien à payer tant que le bouton « Suivre » n'est pas lu (l'ancienne mise ne compte plus)
+        const nb0 = st.cards.slice(2).filter(c => c !== null).length, nb1 = r.cards.slice(2).filter(c => c !== null).length;
+        if (nb1 > nb0 && r.amt.call == null && liveNum(st.call)) { st.call = '0'; const ci = $('[data-f=call]', host); if (ci && document.activeElement !== ci) ci.value = '0'; }
+        st.cards = r.cards; ch = true;
+      }
       AMT_KEYS.forEach(k => {
         if (r.amt[k] == null || liveNum(st[k]) === r.amt[k]) return;
         st[k] = String(r.amt[k]).replace('.', ',');
@@ -5372,12 +5537,16 @@ function wLive(host) {
     $('[data-a=pip]', host).textContent = 'Fermer la fenêtre flottante';
     renderPip();
   }
+  const hist = liveHist(false);
   function compute() {
-    const v = liveAdvise({
+    const o = {
       hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: nOpp(), prof: st.prof, lvl: st.lvl, sit: st.sit, pos: posNow(),
       pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(st.stack), bb: liveNum(st.bb), players: st.autoPlayers || null,
       opps: reader.active() && st.oppMode === 'auto' ? st.autoOpps : null
-    });
+    };
+    o.hist = hist.see(o);
+    const v = liveAdvise(o);
+    hist.pre(v);
     if (window.__tfProbe) window.__tfProbe = { sit: v.res && v.res.sit || null, vpos: v.res && v.res.vpos || null, lim: v.res && v.res.limpers || null, eff: v.eff != null ? v.eff : null, k: v.res && v.res.k || null };
     if (v.noHand) log.end();
     if (v.res) log.track(v, reader.active() ? reader.site() : 'manuel');
@@ -5424,8 +5593,10 @@ function pkOffsetOf(pos, n) {
   return 0;
 }
 function wPocket(root) {
-  const cfg = { bb: '1', players: 6, auto: true, prof: '30%', k: 3, stack: '' };
+  const cfg = { bb: '1', players: 6, auto: true, prof: 'auto', k: 3, stack: '' };
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(PK_KEY) || '{}')); } catch (e) { /* ignoré */ }
+  // ancien réglage par défaut (« Normal ») : passe au style selon ses coups
+  if (!cfg.pv) { if (cfg.prof === '30%') cfg.prof = 'auto'; cfg.pv = 2; }
   cfg.lvl = 'tres';
   try { const v = localStorage.getItem('table-finale-coach'); if (COACH_LV[v]) cfg.lvl = v; } catch (e) { /* ignoré */ }
   const saveCfg = () => { try { localStorage.setItem(PK_KEY, JSON.stringify(cfg)); localStorage.setItem('table-finale-coach', cfg.lvl); } catch (e) { /* ignoré */ } };
@@ -5486,11 +5657,15 @@ function wPocket(root) {
     $p('.pk-street').textContent = ['Préflop', '', '', 'Flop', 'Turn', 'River'][nb2] || '';
     clearTimeout(timer); timer = later(compute, 150);
   }
+  const hist = liveHist(true);
   function compute() {
-    const v = liveAdvise({
+    const o = {
       hero: st.cards.slice(0, 2), board: st.cards.slice(2).filter(c => c !== null), nOpp: st.opp, prof: cfg.prof, lvl: cfg.lvl, sit: 'auto', pos: pos(),
       pot: liveNum(st.pot) || 0, call: liveNum(st.call) || 0, stack: liveNum(cfg.stack), bb: bbN(), players: cfg.players
-    });
+    };
+    o.hist = hist.see(o);
+    const v = liveAdvise(o);
+    hist.pre(v);
     last = v;
     if (v.noHand) log.end();
     if (v.res) log.track(v, 'téléphone');
